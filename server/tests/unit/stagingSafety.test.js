@@ -1,6 +1,8 @@
 import { jest } from '@jest/globals';
 import mongoose from 'mongoose';
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { AppError } from '../../src/utils/errorHandling.js';
 import {
   isMockPaymentsEnabled,
@@ -30,6 +32,7 @@ describe('TMS Staging Safety & Mock Payments Enforcement Test Suite', () => {
 
   beforeEach(() => {
     process.env = { ...origEnv };
+    process.env.MOCK_PAYMENT_SECRET = 'test_mock_secret_staging_safety_32_chars_12345';
     jest.clearAllMocks();
   });
 
@@ -54,6 +57,21 @@ describe('TMS Staging Safety & Mock Payments Enforcement Test Suite', () => {
       process.env.ENABLE_MOCK_PAYMENTS = 'true';
       expect(() => getRazorpayClient()).toThrow(
         /Live payment gateway client creation is strictly blocked when ENABLE_MOCK_PAYMENTS is enabled/
+      );
+    });
+
+    it('6.4 should reject startup when ENABLE_MOCK_PAYMENTS=true but MOCK_PAYMENT_SECRET is missing', async () => {
+      const { validateEnv } = await import('../../src/platform/config/validateEnv.js');
+      process.env.APP_ENV = 'staging';
+      process.env.NODE_ENV = 'development';
+      process.env.ENABLE_MOCK_PAYMENTS = 'true';
+      delete process.env.MOCK_PAYMENT_SECRET;
+      process.env.MONGODB_URI = 'mongodb://localhost:27017/test-staging';
+      process.env.JWT_SECRET = 'test_super_secret_jwt_key_that_is_long_enough_12345';
+      process.env.EMAIL_ENABLED = 'false';
+
+      expect(() => validateEnv()).toThrow(
+        /MOCK_PAYMENT_SECRET must be configured when ENABLE_MOCK_PAYMENTS is enabled/
       );
     });
   });
@@ -412,6 +430,61 @@ describe('TMS Staging Safety & Mock Payments Enforcement Test Suite', () => {
       expect(() => resolveApiBaseUrl({ env: absentEnv, hostname })).toThrow(/requires an explicit VITE_API_BASE_URL/);
       expect(() => resolveSocketUrl({ env: absentEnv, hostname })).toThrow(/requires an explicit VITE_API_BASE_URL/);
       expect(() => resolveMediaBaseUrl({ env: absentEnv, hostname })).toThrow(/requires an explicit VITE_API_BASE_URL/);
+    });
+  });
+
+  describe('11. Frontend Razorpay Checkout Lazy-Loading & Mock Isolation', () => {
+    const resolveClientFile = (relPath) => {
+      const candidates = [
+        path.resolve(process.cwd(), '../client', relPath),
+        path.resolve(process.cwd(), 'client', relPath),
+      ];
+      for (const p of candidates) {
+        if (fs.existsSync(p)) return p;
+      }
+      throw new Error(`Could not locate client file: ${relPath}`);
+    };
+
+    it('11.1 should verify client/index.html does not contain the static unconditional Razorpay checkout.js script', () => {
+      const htmlPath = resolveClientFile('index.html');
+      const htmlContent = fs.readFileSync(htmlPath, 'utf8');
+
+      expect(htmlContent).not.toMatch(/checkout\.razorpay\.com\/v1\/checkout\.js/);
+      expect(htmlContent).not.toMatch(/<script[^>]*checkout\.js/);
+    });
+
+    it('11.2 should verify RazorpayPayment component source enforces lazy SDK loading only when isMock is false', () => {
+      const componentPath = resolveClientFile('src/components/RazorpayPayment.jsx');
+      const componentContent = fs.readFileSync(componentPath, 'utf8');
+
+      // Verifies mock order branch bypasses loadRazorpayScript and returns early
+      expect(componentContent).toMatch(/if\s*\(\s*isMockOrder\s*\)\s*\{[\s\S]*?return;/);
+      // Verifies lazy script loader exists for live mode
+      expect(componentContent).toMatch(/const\s+loadRazorpayScript\s*=\s*\(\)\s*=>/);
+      expect(componentContent).toMatch(/const\s+loaded\s*=\s*await\s+loadRazorpayScript\(\);/);
+      // Verifies mock confirmation calls authenticated backend endpoint
+      expect(componentContent).toMatch(/bookingService\.processMockPayment/);
+    });
+
+    it('11.3 should verify all live payment components retain self-contained on-demand SDK loaders', () => {
+      const livePaymentFiles = [
+        'src/components/dashboard/AutoPayCard.jsx',
+        'src/pages/PayNowPage.jsx',
+        'src/pages/tenant/maintenance/TenantMaintenanceUnlockModal.jsx',
+        'src/pages/manager/subscription/ManagerSubscriptionPage.jsx',
+        'src/pages/tenant/subscription/TenantSubscriptionPage.jsx',
+      ];
+
+      for (const relPath of livePaymentFiles) {
+        const fullPath = resolveClientFile(relPath);
+        const code = fs.readFileSync(fullPath, 'utf8');
+        const hasScriptLoader =
+          code.includes('loadRazorpayScript') ||
+          code.includes("script.src = 'https://checkout.razorpay.com/v1/checkout.js'") ||
+          code.includes('https://checkout.razorpay.com/v1/checkout.js');
+
+        expect(hasScriptLoader).toBe(true);
+      }
     });
   });
 });

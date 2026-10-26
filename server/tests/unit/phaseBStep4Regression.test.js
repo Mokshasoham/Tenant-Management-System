@@ -355,13 +355,20 @@ describe('Phase B, Step 4 Regression Test Suite', () => {
   // =========================================================================
   describe('Flow C: Core Regression & Mock Payment Isolation', () => {
     const originalEnv = process.env.ENABLE_MOCK_PAYMENTS;
+    const originalSecret = process.env.MOCK_PAYMENT_SECRET;
 
     beforeEach(() => {
       process.env.ENABLE_MOCK_PAYMENTS = 'true';
+      process.env.MOCK_PAYMENT_SECRET = 'test_mock_secret_phase_b_step4_12345';
     });
 
     afterEach(() => {
       process.env.ENABLE_MOCK_PAYMENTS = originalEnv;
+      if (originalSecret !== undefined) {
+        process.env.MOCK_PAYMENT_SECRET = originalSecret;
+      } else {
+        delete process.env.MOCK_PAYMENT_SECRET;
+      }
     });
 
     it('C.1: Mock payments flag is properly identified and reported', () => {
@@ -435,7 +442,7 @@ describe('Phase B, Step 4 Regression Test Suite', () => {
       const invalidSig = 'invalid_tampered_sig';
 
       expect(paymentGateway.verifyMockSignature(orderId, paymentId, validSig)).toBe(true);
-      expect(paymentGateway.verifyMockSignature(orderId, paymentId, 'mock_signature')).toBe(true);
+      expect(paymentGateway.verifyMockSignature(orderId, paymentId, 'mock_signature')).toBe(false);
       expect(paymentGateway.verifyMockSignature(orderId, paymentId, invalidSig)).toBe(false);
     });
 

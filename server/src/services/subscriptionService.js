@@ -837,6 +837,10 @@ export async function createSubscriptionOrder(userId, role, targetPlanId, billin
 
   const amountInPaise = Math.round(Number(targetPlan.price) * 100);
 
+  let orderId;
+  let keyId;
+  let isMock = false;
+
   // Staging / Test Mock Mode: ZERO external network or SDK calls
   if (isMockPaymentsEnabled()) {
     const mockOrder = createMockSubscriptionOrder({
@@ -849,45 +853,51 @@ export async function createSubscriptionOrder(userId, role, targetPlanId, billin
         role: normalizedRole,
       },
     });
+    orderId = mockOrder.id;
+    keyId = 'mock_key_staging';
+    isMock = true;
+  } else {
+    // Live Gateway Order Creation (Mock Disabled)
+    keyId = (process.env.RAZORPAY_KEY_ID || '').trim();
+    const rzp = getRazorpayClient();
 
-    return {
-      orderId: mockOrder.id,
+    const receipt = `sub_${normalizedRole.slice(0, 3)}_${userId.toString().slice(-6)}_${Date.now().toString().slice(-4)}`;
+
+    const rzpOrder = await rzp.orders.create({
       amount: amountInPaise,
       currency: 'INR',
-      keyId: 'mock_key_staging',
-      planId: targetPlanId,
-      planName: targetPlan.planName,
-      price: targetPlan.price,
-      billingCycle,
-      isMock: true,
-    };
+      receipt,
+      notes: {
+        purpose: 'subscription_upgrade',
+        userId: userId.toString(),
+        userEmail: user.email,
+        role: normalizedRole,
+        targetPlanId,
+        targetPlanName: targetPlan.planName,
+        billingCycle,
+      },
+    });
+
+    orderId = rzpOrder.id;
+    logger.info(`[Subscription] Created upgrade order ${orderId} for ${normalizedRole} ${userId} -> Plan: ${targetPlan.planName} (₹${targetPlan.price})`);
   }
 
-  // Live Gateway Order Creation (Mock Disabled)
-  const keyId = (process.env.RAZORPAY_KEY_ID || '').trim();
-  const rzp = getRazorpayClient();
-
-  const receipt = `sub_${normalizedRole.slice(0, 3)}_${userId.toString().slice(-6)}_${Date.now().toString().slice(-4)}`;
-
-  const rzpOrder = await rzp.orders.create({
-    amount: amountInPaise,
-    currency: 'INR',
-    receipt,
-    notes: {
-      purpose: 'subscription_upgrade',
-      userId: userId.toString(),
-      userEmail: user.email,
-      role: normalizedRole,
-      targetPlanId,
-      targetPlanName: targetPlan.planName,
-      billingCycle,
-    },
-  });
-
-  logger.info(`[Subscription] Created upgrade order ${rzpOrder.id} for ${normalizedRole} ${userId} -> Plan: ${targetPlan.planName} (₹${targetPlan.price})`);
+  // Persist pending order binding on Subscription document
+  try {
+    let subDoc = await Subscription.findOne({ user: userId, role: normalizedRole });
+    if (!subDoc) {
+      subDoc = new Subscription({ user: userId, role: normalizedRole });
+    }
+    subDoc.pendingOrderId = orderId;
+    subDoc.pendingPlanId = targetPlanId;
+    subDoc.pendingBillingCycle = billingCycle;
+    await subDoc.save();
+  } catch (err) {
+    logger.warn(`[Subscription] Note saving pending order on subscription: ${err.message}`);
+  }
 
   return {
-    orderId: rzpOrder.id,
+    orderId,
     amount: amountInPaise,
     currency: 'INR',
     keyId,
@@ -895,6 +905,7 @@ export async function createSubscriptionOrder(userId, role, targetPlanId, billin
     planName: targetPlan.planName,
     price: targetPlan.price,
     billingCycle,
+    ...(isMock ? { isMock: true } : {}),
   };
 }
 
@@ -921,6 +932,15 @@ export async function verifySubscriptionPayment({
 
   if (!targetPlan) {
     throw new AppError('Invalid target subscription plan', 400);
+  }
+
+  // Order binding guard: User must have an active pending order matching this plan
+  let subscription = await Subscription.findOne({ user: userId, role: normalizedRole });
+  if (!subscription || !subscription.pendingOrderId || subscription.pendingOrderId !== razorpayOrderId) {
+    throw new AppError('Razorpay order was not initiated for this user or subscription upgrade', 400);
+  }
+  if (subscription.pendingPlanId && subscription.pendingPlanId !== targetPlanId) {
+    throw new AppError('Subscription plan does not match the initiated upgrade order', 400);
   }
 
   let isPaymentValid = false;
@@ -991,11 +1011,14 @@ export async function verifySubscriptionPayment({
   }
 
   // Update or create subscription document
-  let subscription = await Subscription.findOne({ user: userId, role: normalizedRole });
   if (!subscription) {
-    subscription = new Subscription({ user: userId, role: normalizedRole });
+    subscription = await Subscription.findOne({ user: userId, role: normalizedRole }) ||
+      new Subscription({ user: userId, role: normalizedRole });
   }
 
+  subscription.pendingOrderId = null;
+  subscription.pendingPlanId = null;
+  subscription.pendingBillingCycle = null;
   subscription.planId = targetPlan.planId;
   subscription.planName = targetPlan.planName;
   subscription.status = 'active';

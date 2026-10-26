@@ -38,6 +38,10 @@ export const validateEnv = () => {
     if (appEnv === 'production' && process.env.NODE_ENV === 'production') {
       throw new Error('CRITICAL CONFIGURATION ERROR: ENABLE_MOCK_PAYMENTS cannot be enabled in live production environment.');
     }
+    const mockSecret = (process.env.MOCK_PAYMENT_SECRET || '').trim();
+    if (!mockSecret) {
+      throw new Error('CRITICAL CONFIGURATION ERROR: MOCK_PAYMENT_SECRET must be configured when ENABLE_MOCK_PAYMENTS is enabled.');
+    }
   }
 
   const emailEnabled = process.env.EMAIL_ENABLED !== 'false';

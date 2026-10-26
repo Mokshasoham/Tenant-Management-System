@@ -15,6 +15,7 @@ const config = {
   FRONTEND_BASE_URL: process.env.FRONTEND_BASE_URL || process.env.CLIENT_URL || 'http://localhost:5173',
   CLIENT_URL: process.env.FRONTEND_BASE_URL || process.env.CLIENT_URL || 'http://localhost:5173',
   ENABLE_MOCK_PAYMENTS: process.env.ENABLE_MOCK_PAYMENTS === 'true',
+  MOCK_PAYMENT_SECRET: process.env.MOCK_PAYMENT_SECRET || '',
   
   // Database
   MONGODB_URI: process.env.MONGODB_URI || 'mongodb://localhost:27017/tenant-management-system',

@@ -123,20 +123,52 @@ export function createMockMaintenanceOrder({ amountInPaise, leaseId, notes = {} 
 }
 
 /**
- * Generates a deterministic mock signature for mock payments.
+ * Retrieves the dedicated server-only secret for mock payment HMAC signatures.
+ * Strictly throws if missing or invalid, preventing any mock signature operation without a configured secret.
  */
-export function generateMockSignature(orderId, paymentId) {
-  return `mock_sig_${crypto.createHash('sha256').update(`${orderId}|${paymentId}|mock_staging_salt`).digest('hex')}`;
+export function getMockPaymentSecret() {
+  const secret = (process.env.MOCK_PAYMENT_SECRET || config.MOCK_PAYMENT_SECRET || '').trim();
+  if (!secret) {
+    throw new AppError('Mock payment signing secret (MOCK_PAYMENT_SECRET) is not configured', 500);
+  }
+  return secret;
 }
 
 /**
- * Validates a mock signature in mock payment mode.
+ * Generates an HMAC-SHA256 signature for mock payments using server-only MOCK_PAYMENT_SECRET.
+ * Canonical format: `${orderId}|${paymentId}` signed with HMAC SHA-256.
+ */
+export function generateMockSignature(orderId, paymentId) {
+  if (!orderId || !paymentId) {
+    throw new AppError('Both orderId and paymentId are required to generate a mock signature', 400);
+  }
+  const secret = getMockPaymentSecret();
+  const canonicalMessage = `${orderId}|${paymentId}`;
+  const hmacHex = crypto.createHmac('sha256', secret).update(canonicalMessage).digest('hex');
+  return `mock_sig_${hmacHex}`;
+}
+
+/**
+ * Validates an HMAC-SHA256 mock signature in mock payment mode using timing-safe comparison.
+ * Missing secret, missing parameters, malformed format, or mismatched signature return false.
  */
 export function verifyMockSignature(orderId, paymentId, signature) {
-  if (!signature) return false;
-  if (signature === 'mock_signature_data' || signature === 'mock_signature') return true;
-  const expected = generateMockSignature(orderId, paymentId);
-  return signature === expected;
+  if (!signature || typeof signature !== 'string' || !orderId || !paymentId) return false;
+  if (!signature.startsWith('mock_sig_')) return false;
+
+  let expected;
+  try {
+    expected = generateMockSignature(orderId, paymentId);
+  } catch (err) {
+    logger.error(`[MockPayment] Failed to generate expected signature during verification: ${err.message}`);
+    return false;
+  }
+
+  const sigBuf = Buffer.from(signature, 'utf8');
+  const expBuf = Buffer.from(expected, 'utf8');
+  if (sigBuf.length !== expBuf.length) return false;
+
+  return crypto.timingSafeEqual(sigBuf, expBuf);
 }
 
 /**

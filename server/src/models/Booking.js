@@ -45,6 +45,12 @@ const bookingSchema = new mongoose.Schema(
         razorpaySignature: String,
         checkoutExpiresAt: Date,
 
+        // Linked Lease
+        lease: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'Lease',
+        },
+
         // Escrow
         escrowStatus: {
             type: String,
@@ -120,5 +126,6 @@ bookingSchema.index({ manager: 1 });
 bookingSchema.index({ property: 1 });
 bookingSchema.index({ status: 1 });
 bookingSchema.index({ escrowStatus: 1 });
+bookingSchema.index({ lease: 1 });
 
 export default mongoose.model('Booking', bookingSchema);

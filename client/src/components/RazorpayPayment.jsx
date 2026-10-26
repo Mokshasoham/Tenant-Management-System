@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { CheckCircle2, XCircle, Loader2, Shield, CreditCard, AlertTriangle, IndianRupee } from 'lucide-react';
+import { CheckCircle2, XCircle, Loader2, Shield, CreditCard, AlertTriangle, IndianRupee, FlaskConical } from 'lucide-react';
 import { bookingService } from '../services/api';
 import { useNavigate } from 'react-router-dom';
 
@@ -29,7 +29,9 @@ const loadRazorpayScript = () => {
  */
 export default function RazorpayPayment({ bookingId, property, onClose, onSuccess }) {
     const navigate = useNavigate();
-    const [step, setStep] = useState('confirm'); // confirm | paying | success | error
+    const [step, setStep] = useState('confirm'); // confirm | mock_confirm | paying | success | error
+    const [isMockSubmitting, setIsMockSubmitting] = useState(false);
+    const [mockOrderInfo, setMockOrderInfo] = useState(null);
     const [errorMsg, setErrorMsg] = useState('');
     const [feeBreakdown, setFeeBreakdown] = useState(null);
     const securityDeposit = property.depositAmount || (property.rentAmount * 2) || 1000;
@@ -78,14 +80,38 @@ export default function RazorpayPayment({ bookingId, property, onClose, onSucces
             const res = await bookingService.createRazorpayOrder({ bookingId: validBookingId });
             console.log('[RazorpayPayment] createRazorpayOrder response:', res);
 
-            const { razorpayOrderId, amount, keyId, bookingId: resBid } = res.data?.data || res.data || res;
-            const targetBookingId = resBid || validBookingId;
-            console.log('[RazorpayPayment] Parsed order details:', { razorpayOrderId, amount, keyId, targetBookingId });
+            const orderData = res.data?.data || res.data || res;
+            const targetBookingId = orderData.bookingId || validBookingId;
+            const orderId = orderData.razorpayOrderId || orderData.orderId;
+            const isMockOrder = Boolean(orderData.isMock);
 
-            if (!razorpayOrderId) {
+            console.log('[RazorpayPayment] Parsed order details:', {
+                orderId,
+                targetBookingId,
+                amount: orderData.amount,
+                isMockOrder,
+                keyId: orderData.keyId
+            });
+
+            if (!orderId) {
                 throw new Error('Razorpay order ID was not returned by the server.');
             }
 
+            // Staging / Mock Payment Mode: NEVER load checkout.js, NEVER call new window.Razorpay
+            if (isMockOrder) {
+                console.log('[RazorpayPayment] Authoritative isMock signal detected. Bypassing Razorpay SDK.');
+                setMockOrderInfo({
+                    bookingId: targetBookingId,
+                    razorpayOrderId: orderId,
+                    orderId: orderId,
+                    amount: orderData.amount,
+                    currency: orderData.currency || 'INR'
+                });
+                setStep('mock_confirm');
+                return;
+            }
+
+            // Live Razorpay Flow (isMock === false)
             console.log('[RazorpayPayment] Instantiating Razorpay checkout...');
             const loaded = await loadRazorpayScript();
             if (!loaded || !window.Razorpay) {
@@ -95,7 +121,7 @@ export default function RazorpayPayment({ bookingId, property, onClose, onSucces
                 return;
             }
 
-            const gatewayKey = keyId || import.meta.env.VITE_RAZORPAY_KEY_ID;
+            const gatewayKey = orderData.keyId || import.meta.env.VITE_RAZORPAY_KEY_ID;
             if (!gatewayKey) {
                 console.error('[RazorpayPayment] Missing payment gateway key configuration.');
                 setErrorMsg('Payment gateway configuration is missing.');
@@ -105,9 +131,9 @@ export default function RazorpayPayment({ bookingId, property, onClose, onSucces
 
             const rzp = new window.Razorpay({
                 key: gatewayKey,
-                amount,
-                currency: 'INR',
-                order_id: razorpayOrderId,
+                amount: orderData.amount,
+                currency: orderData.currency || 'INR',
+                order_id: orderId,
                 name: 'TMS Platform',
                 description: `Security deposit for ${property.name}`,
                 theme: { color: '#6366f1' },
@@ -145,6 +171,33 @@ export default function RazorpayPayment({ bookingId, property, onClose, onSucces
             const errMsg = err?.response?.data?.message || err?.message || 'Failed to create payment order. Please try again.';
             setErrorMsg(errMsg);
             setStep('error');
+        }
+    };
+
+    const handleSimulateMockPayment = async () => {
+        if (isMockSubmitting) return;
+        setIsMockSubmitting(true);
+        const validBookingId = (typeof bookingId === 'object' && bookingId !== null) ? (bookingId._id || bookingId.id) : bookingId;
+        const targetBookingId = mockOrderInfo?.bookingId || validBookingId;
+        const targetOrderId = mockOrderInfo?.razorpayOrderId || mockOrderInfo?.orderId;
+        console.log('[RazorpayPayment] Simulating mock payment for booking:', targetBookingId, 'orderId:', targetOrderId);
+        try {
+            const mockRes = await bookingService.processMockPayment({
+                bookingId: targetBookingId,
+                razorpayOrderId: targetOrderId
+            });
+            console.log('[RazorpayPayment] Mock payment response:', mockRes);
+            setStep('success');
+            if (onSuccess) {
+                onSuccess(targetBookingId);
+            }
+        } catch (err) {
+            console.error('[RazorpayPayment] Mock payment simulation error:', err);
+            const errMsg = err?.response?.data?.message || err?.message || 'Mock payment simulation failed. Please try again.';
+            setErrorMsg(errMsg);
+            setStep('error');
+        } finally {
+            setIsMockSubmitting(false);
         }
     };
 
@@ -260,6 +313,85 @@ export default function RazorpayPayment({ bookingId, property, onClose, onSucces
                             </motion.div>
                         )}
 
+                        {/* ── MOCK CONFIRM / SIMULATION STEP ── */}
+                        {step === 'mock_confirm' && (
+                            <motion.div key="mock_confirm" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="space-y-5">
+                                {/* Staging / Mock Indicator Badge */}
+                                <div className="flex items-center justify-between p-3 rounded-2xl" style={{ background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.3)' }}>
+                                    <div className="flex items-center gap-2">
+                                        <FlaskConical className="w-4 h-4 text-amber-400" />
+                                        <span className="text-xs font-black uppercase tracking-wider text-amber-400">Staging / Mock Payment Mode</span>
+                                    </div>
+                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300">SANDBOX</span>
+                                </div>
+
+                                {/* Mock Order Details Card */}
+                                <div className="rounded-2xl p-5 space-y-3" style={{ background: 'var(--bg-page)', border: '1px solid var(--border-color)' }}>
+                                    <p className="text-xs font-black uppercase tracking-widest mb-3" style={{ color: 'var(--text-muted)' }}>Mock Order Details</p>
+
+                                    <div className="flex items-center justify-between text-sm">
+                                        <span style={{ color: 'var(--text-secondary)' }}>Property</span>
+                                        <span className="font-bold truncate max-w-[200px]" style={{ color: 'var(--text-primary)' }}>{property.name}</span>
+                                    </div>
+
+                                    <div className="flex items-center justify-between text-sm">
+                                        <span style={{ color: 'var(--text-secondary)' }}>Order ID</span>
+                                        <span className="font-mono text-xs font-bold text-indigo-400 truncate max-w-[200px]">{mockOrderInfo?.razorpayOrderId}</span>
+                                    </div>
+
+                                    <div className="flex items-center justify-between text-sm">
+                                        <span style={{ color: 'var(--text-secondary)' }}>Total Amount</span>
+                                        <span className="font-bold" style={{ color: 'var(--text-primary)' }}>₹{totalPayable.toLocaleString('en-IN')}</span>
+                                    </div>
+
+                                    <div className="pt-3 flex items-center justify-between" style={{ borderTop: '1px solid var(--border-color)' }}>
+                                        <span className="font-black text-sm" style={{ color: 'var(--text-primary)' }}>Payable via Simulation</span>
+                                        <span className="text-xl font-black text-amber-400">₹{totalPayable.toLocaleString('en-IN')}</span>
+                                    </div>
+                                </div>
+
+                                {/* Staging Notice */}
+                                <div className="flex items-start gap-3 p-4 rounded-2xl" style={{ background: 'rgba(99,102,241,0.08)', border: '1px solid rgba(99,102,241,0.2)' }}>
+                                    <Shield className="w-5 h-5 text-indigo-400 flex-shrink-0 mt-0.5" />
+                                    <div>
+                                        <p className="text-sm font-bold text-indigo-400">Isolated Staging Transaction</p>
+                                        <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                                            Mock payment simulation is enabled. No real funds, cards, or external Razorpay network calls will be made.
+                                        </p>
+                                    </div>
+                                </div>
+
+                                {/* Action buttons */}
+                                <div className="flex gap-3 pt-1">
+                                    <button
+                                        onClick={onClose}
+                                        disabled={isMockSubmitting}
+                                        className="flex-1 py-3.5 rounded-2xl font-bold text-sm transition-all disabled:opacity-50"
+                                        style={{ background: 'var(--bg-page)', border: '1px solid var(--border-color)', color: 'var(--text-secondary)' }}
+                                    >
+                                        Cancel
+                                    </button>
+                                    <motion.button
+                                        whileHover={!isMockSubmitting ? { scale: 1.02 } : {}}
+                                        whileTap={!isMockSubmitting ? { scale: 0.98 } : {}}
+                                        onClick={handleSimulateMockPayment}
+                                        disabled={isMockSubmitting}
+                                        className="flex-1 py-3.5 rounded-2xl font-black text-sm text-white shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                                        style={{ background: 'linear-gradient(135deg, #f59e0b, #d97706)', boxShadow: '0 4px 20px rgba(245,158,11,0.4)' }}
+                                    >
+                                        {isMockSubmitting ? (
+                                            <>
+                                                <Loader2 className="w-4 h-4 animate-spin text-white" />
+                                                <span>Processing Mock...</span>
+                                            </>
+                                        ) : (
+                                            <span>Simulate Mock Payment</span>
+                                        )}
+                                    </motion.button>
+                                </div>
+                            </motion.div>
+                        )}
+
                         {/* ── PAYING STEP ── */}
                         {step === 'paying' && (
                             <motion.div key="paying" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
@@ -270,8 +402,8 @@ export default function RazorpayPayment({ bookingId, property, onClose, onSucces
                                     </div>
                                 </div>
                                 <div className="text-center">
-                                    <p className="font-black text-lg mb-1" style={{ color: 'var(--text-primary)' }}>Opening Razorpay...</p>
-                                    <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>Please complete the payment in the popup window</p>
+                                    <p className="font-black text-lg mb-1" style={{ color: 'var(--text-primary)' }}>Initializing Payment...</p>
+                                    <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>Preparing secure payment order...</p>
                                 </div>
                             </motion.div>
                         )}

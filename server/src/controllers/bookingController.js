@@ -82,6 +82,7 @@ import {
     isMockPaymentsEnabled,
     getRazorpayClient,
     createMockBookingOrder,
+    generateMockSignature,
     verifyMockSignature
 } from '../services/paymentGatewayService.js';
 
@@ -165,6 +166,8 @@ export const createRazorpayOrder = asyncHandler(async (req, res) => {
         return res.status(200).json({
             success: true,
             data: {
+                bookingId: booking._id,
+                razorpayOrderId,
                 orderId: razorpayOrderId,
                 amount: amountInPaise,
                 currency: 'INR',
@@ -235,9 +238,11 @@ export const createRazorpayOrder = asyncHandler(async (req, res) => {
         data: {
             bookingId: booking._id,
             razorpayOrderId,
+            orderId: razorpayOrderId,
             amount: amountInPaise,
             currency: 'INR',
             keyId: keyId,
+            isMock: false,
         },
     });
 });
@@ -258,14 +263,28 @@ export const verifyAndProcessPaymentInternal = async ({
         const booking = await Booking.findById(bookingId).populate('property').session(session || null);
         if (!booking) throw new AppError('Booking not found', 404);
 
+        // ══ ORDER CONSISTENCY GUARD ══
+        if (razorpayOrderId && booking.razorpayOrderId && booking.razorpayOrderId !== razorpayOrderId) {
+            logger.error(`[Payment Verification] Order ID mismatch: booking has ${booking.razorpayOrderId}, received ${razorpayOrderId}`);
+            throw new AppError('Payment verification failed. Order ID mismatch.', 400);
+        }
+
         // ══ IDEMPOTENT CALLBACK PROTECTION & SAFE CONVERSION ══
         if (booking.paymentStatus === 'paid') {
+            let existingLease = null;
             if (booking.lease) {
-                const existingLease = await Lease.findById(booking.lease).session(session || null);
-                if (existingLease) {
-                    logger.info(`[Payment Verification] Booking ${bookingId} already paid and converted to lease ${existingLease._id}. Returning existing booking idempotently.`);
-                    return booking;
+                existingLease = await Lease.findById(booking.lease).session(session || null);
+            }
+            if (!existingLease) {
+                existingLease = await Lease.findOne({ booking: booking._id }).session(session || null);
+            }
+            if (existingLease) {
+                if (!booking.lease || booking.lease.toString() !== existingLease._id.toString()) {
+                    booking.lease = existingLease._id;
+                    await booking.save();
                 }
+                logger.info(`[Payment Verification] Booking ${bookingId} already paid and converted to lease ${existingLease._id}. Returning existing booking idempotently.`);
+                return booking;
             }
             logger.warn(`[Payment Reconciliation] Booking ${bookingId} was marked paid without confirmed lease. Proceeding to safe reconciliation.`);
         }
@@ -341,7 +360,6 @@ export const verifyAndProcessPaymentInternal = async ({
     booking.status = 'approved';
     booking.escrowStatus = 'held';
     booking.paymentDate = new Date();
-    addTimeline(booking, 'payment_done', `Payment of ₹${booking.totalAmount.toLocaleString('en-IN')} locked into escrow.`);
     await booking.save();
 
     // 1. Fetch user to get matching Tenant
@@ -446,11 +464,19 @@ export const verifyAndProcessPaymentInternal = async ({
 
         // Record Payment and Bill history entry idempotently so it appears on /payments, /bills, and My Lease schedule
         try {
+            const paymentLookupConditions = [
+                { reference: razorpayPaymentId },
+                { razorpayPaymentId: razorpayPaymentId }
+            ];
+            if (razorpayOrderId) {
+                paymentLookupConditions.push({ razorpayOrderId, status: 'paid' });
+            }
+            if (lease?._id) {
+                paymentLookupConditions.push({ lease: lease._id, type: 'security_deposit', status: 'paid' });
+            }
+
             let payment = await Payment.findOne({ 
-                $or: [
-                    { reference: razorpayPaymentId },
-                    { razorpayPaymentId: razorpayPaymentId }
-                ]
+                $or: paymentLookupConditions
             });
 
             if (!payment) {
@@ -576,7 +602,12 @@ export const verifyAndProcessPaymentInternal = async ({
                 await lease.save();
             }
 
-            addTimeline(booking, 'payment_done', `Security deposit of ₹${booking.totalAmount.toLocaleString('en-IN')} secured in escrow. Lease #${lease.leaseNumber} generated awaiting signatures.`);
+            if (!booking.timeline?.some(t => t.event === 'payment_done')) {
+                addTimeline(booking, 'payment_done', `Security deposit of ₹${booking.totalAmount.toLocaleString('en-IN')} secured in escrow. Lease #${lease.leaseNumber} generated awaiting signatures.`);
+                await booking.save();
+            }
+        } else if (!booking.timeline?.some(t => t.event === 'payment_done')) {
+            addTimeline(booking, 'payment_done', `Payment of ₹${booking.totalAmount.toLocaleString('en-IN')} locked into escrow.`);
             await booking.save();
         }
 
@@ -619,17 +650,64 @@ export const verifyAndProcessPaymentInternal = async ({
 export const verifyRazorpayPayment = asyncHandler(async (req, res) => {
     let { bookingId, propertyId, razorpayOrderId, razorpayPaymentId, razorpaySignature, signature } = req.body;
     let targetBookingId = bookingId;
-    if (!targetBookingId && propertyId && req.user?.userId) {
+    const userId = req.user?.userId || req.user?._id || req.user?.id;
+    if (!userId) {
+        throw new AppError('Authentication required to verify payment', 401);
+    }
+
+    if (!targetBookingId && propertyId) {
         const foundBooking = await Booking.findOne({
-            user: req.user.userId,
+            user: userId,
             property: propertyId,
             status: { $in: ['pending', 'approved'] }
         });
         if (foundBooking) targetBookingId = foundBooking._id;
     }
+
+    if (!targetBookingId) {
+        throw new AppError('Booking ID is required for payment verification', 400);
+    }
+
+    const bookingRecord = await Booking.findById(targetBookingId).populate('property');
+    if (!bookingRecord) {
+        throw new AppError('Booking not found', 404);
+    }
+
+    // Strict Authorization Guard: Authenticated user must own the booking, manage the property, or be admin
+    const isOwner = bookingRecord.user?.toString() === userId.toString();
+    const isManager = bookingRecord.manager?.toString() === userId.toString() ||
+        bookingRecord.property?.manager?.toString() === userId.toString() ||
+        bookingRecord.property?.owner?.toString() === userId.toString();
+    const isAdmin = req.user?.role === 'admin';
+
+    if (!isOwner && !isManager && !isAdmin) {
+        throw new AppError('Forbidden: You are not authorized to verify payment for this booking', 403);
+    }
+
+    if (bookingRecord.status === 'cancelled' || bookingRecord.status === 'rejected') {
+        throw new AppError(`Cannot verify payment for ${bookingRecord.status} booking`, 400);
+    }
+
+    if (!bookingRecord.razorpayOrderId) {
+        throw new AppError('No payment order has been initiated for this booking', 400);
+    }
+
+    const clientOrderId = razorpayOrderId;
+    if (clientOrderId && clientOrderId !== bookingRecord.razorpayOrderId) {
+        throw new AppError('Payment verification failed. Order ID mismatch.', 400);
+    }
+
+    // In mock mode, enforce mock signature verification using server HMAC
+    if (isMockPaymentsEnabled()) {
+        const isMockSigValid = verifyMockSignature(bookingRecord.razorpayOrderId, razorpayPaymentId, razorpaySignature);
+        if (!isMockSigValid) {
+            throw new AppError('Payment verification failed. Invalid transaction signature.', 400);
+        }
+    }
+
     const booking = await verifyAndProcessPaymentInternal({
         bookingId: targetBookingId,
-        razorpayOrderId,
+        razorpayOrderId: bookingRecord.razorpayOrderId,
         razorpayPaymentId,
         razorpaySignature,
         signature
@@ -649,6 +727,12 @@ export const razorpayCallback = asyncHandler(async (req, res) => {
     } = req.body;
 
     logger.info(`Razorpay callback received: bookingId=${bookingId}, orderId=${razorpayOrderId}, paymentId=${razorpayPaymentId}, frontendUrl=${frontendUrl}`);
+
+    // Strictly reject unauthenticated mock payment attempts on public callback endpoint
+    if (isMockPaymentsEnabled() || razorpayOrderId?.startsWith('order_mock_') || razorpayPaymentId?.startsWith('pay_mock_') || razorpayPaymentId?.startsWith('mock_pay_')) {
+        logger.warn(`[Razorpay Callback] Rejected mock payment attempt on public callback endpoint for booking ${bookingId}`);
+        throw new AppError('Mock payment simulation is not permitted on the public callback route. Please use the authenticated mock payment endpoint.', 403);
+    }
 
     try {
         await verifyAndProcessPaymentInternal({
@@ -1452,55 +1536,133 @@ export const getBookingById = asyncHandler(async (req, res) => {
 // Simulated Mock Payment (for demo/UI testing)
 // This forces a booking into "Paid" status, creates a tenant/lease, and generates a PDF
 export const processMockPayment = asyncHandler(async (req, res, next) => {
-    try {
-        let { propertyId, amount, method, startDate, endDate, leaseId, bookingId } = req.body;
-        let userId = req.user?.userId || req.user?._id || req.user?.id;
+    // 1. Strict Server-Side Mock Mode Enforcement
+    if (!isMockPaymentsEnabled()) {
+        throw new AppError('Mock payment simulation is strictly disabled in this environment', 403);
+    }
 
-        // If an existing bookingId is provided, execute payment & lease completion through verifyAndProcessPaymentInternal
+    // 1b. Mock Payment Secret Guard
+    const mockSecret = (process.env.MOCK_PAYMENT_SECRET || '').trim();
+    if (!mockSecret) {
+        throw new AppError('Mock payment signing secret is not configured on this server', 500);
+    }
+
+    // 2. Strict Authentication Enforcement
+    const userId = req.user?.userId || req.user?._id || req.user?.id;
+    if (!userId) {
+        throw new AppError('Authentication required to process mock payment', 401);
+    }
+
+    try {
+        let { propertyId, amount, method, startDate, endDate, leaseId, bookingId, razorpayOrderId, orderId } = req.body;
+
+        // Path A: Booking-based mock payment simulation
         if (bookingId) {
             const booking = await Booking.findById(bookingId).populate('property');
-            if (booking) {
-                const paidBooking = await verifyAndProcessPaymentInternal({
-                    bookingId: booking._id,
-                    razorpayPaymentId: `mock_pay_${Date.now()}`,
-                    razorpayOrderId: `order_test_${Date.now()}`,
-                    razorpaySignature: 'mock_signature_data',
-                    signature: 'data:image/png;base64,mock_signature'
-                });
+            if (!booking) {
+                throw new AppError('Booking not found for payment processing', 404);
+            }
+
+            // 3. Strict Ownership & Authorization Check
+            if (booking.user.toString() !== userId.toString()) {
+                throw new AppError('Forbidden: You are not authorized to process payment for this booking', 403);
+            }
+
+            // 4. Valid Payable State Check
+            if (booking.status === 'cancelled' || booking.status === 'rejected') {
+                throw new AppError(`Cannot process payment for ${booking.status} booking`, 400);
+            }
+
+            // 5. Order Existence & Consistency Check
+            if (!booking.razorpayOrderId) {
+                throw new AppError('No payment order has been initiated for this booking. Please initiate checkout first.', 400);
+            }
+
+            const clientOrderId = razorpayOrderId || orderId;
+            if (clientOrderId && clientOrderId !== booking.razorpayOrderId) {
+                throw new AppError('Payment verification failed. Order ID mismatch.', 400);
+            }
+
+            // 5b. Early Idempotency Guard: return existing successful payment result if already paid
+            if (booking.paymentStatus === 'paid') {
+                logger.info(`[Mock Payment] Booking ${booking._id} already paid for order ${booking.razorpayOrderId}. Returning existing booking idempotently.`);
                 return res.status(200).json({
                     success: true,
-                    message: 'Mock payment verified and lease processed successfully',
-                    data: paidBooking
+                    message: 'Booking is already paid. Returning existing payment record.',
+                    data: booking
                 });
             }
+
+            // 6. Server-Authoritative Identifiers & Signature Generation
+            const orderIdToVerify = booking.razorpayOrderId;
+            const paymentIdToVerify = `pay_mock_${crypto.randomBytes(12).toString('hex')}`;
+            const signatureToVerify = generateMockSignature(orderIdToVerify, paymentIdToVerify);
+            const leaseSignature = req.body.signature || 'data:image/png;base64,mock_signature';
+
+            const paidBooking = await verifyAndProcessPaymentInternal({
+                bookingId: booking._id,
+                razorpayPaymentId: paymentIdToVerify,
+                razorpayOrderId: orderIdToVerify,
+                razorpaySignature: signatureToVerify,
+                signature: leaseSignature
+            });
+
+            return res.status(200).json({
+                success: true,
+                message: 'Mock payment verified and lease processed successfully',
+                data: paidBooking
+            });
         }
 
-        if (!userId) {
-            console.log('[MockPay] Trace: No user in request, finding demo user...');
-            const demoUser = await User.findOne({ role: 'tenant' });
-            if (demoUser) userId = demoUser._id;
-        }
-
-        if (!userId) throw new AppError('No users available to mock.', 400);
-
+        // Path B: Bill-based mock payment simulation
         const { billId } = req.body;
         if (billId) {
             const Bill = (await import('../models/Bill.js')).default;
             const bill = await Bill.findById(billId);
-            if (!bill) throw new AppError('Bill not found', 404);
+            if (!bill) {
+                throw new AppError('Bill not found', 404);
+            }
 
+            // Verify authorized tenant for this bill
+            const user = await User.findById(userId).select('email');
+            if (!user) {
+                throw new AppError('User account not found', 404);
+            }
+
+            const tenants = await Tenant.find({ email: user.email });
+            const tenantIds = tenants.map(t => t._id.toString());
+            const billTenantId = bill.tenant?._id ? bill.tenant._id.toString() : bill.tenant.toString();
+
+            if (!tenantIds.includes(billTenantId)) {
+                throw new AppError('Forbidden: Access denied to this bill record', 403);
+            }
+
+            if (bill.status === 'paid') {
+                return res.status(200).json({
+                    success: true,
+                    message: 'Bill is already paid',
+                    data: bill
+                });
+            }
+
+            if (['cancelled', 'voided'].includes(bill.status)) {
+                throw new AppError(`Cannot pay a bill with status: ${bill.status}`, 400);
+            }
+
+            // Authoritative server amount derived strictly from bill.amountDue
             const payment = await Payment.create({
                 type: bill.type === 'rent' ? 'rent' : bill.type === 'security_deposit' ? 'security_deposit' : 'rent',
                 lease: bill.lease,
                 tenant: bill.tenant,
                 property: bill.property,
                 amount: bill.amountDue,
-                amountPaid: Number(amount) || bill.amountDue,
+                amountPaid: bill.amountDue,
                 paymentDate: new Date(),
                 status: 'paid',
                 paymentMethod: method || 'card',
                 reference: `MOCK-${Date.now()}`,
-                bill: bill._id
+                bill: bill._id,
+                isMock: true,
             });
 
             const { syncPaymentToBill } = await import('../services/billSyncService.js');
@@ -1508,16 +1670,22 @@ export const processMockPayment = asyncHandler(async (req, res, next) => {
 
             return res.status(200).json({
                 success: true,
-                message: 'Bill payment processed successfully.'
+                message: 'Bill payment processed successfully.',
+                data: payment
             });
         }
 
+        // Path C: Legacy fallback
         let lease = null;
         if (leaseId) {
             lease = await Lease.findById(leaseId).populate('property');
             if (lease && lease.property) {
                 propertyId = lease.property._id || lease.property;
             }
+        }
+
+        if (!propertyId) {
+            throw new AppError('Missing required parameter: bookingId, billId, or propertyId is required for mock payment', 400);
         }
 
         const property = await Property.findById(propertyId);

@@ -105,6 +105,7 @@ const leaseSchema = new mongoose.Schema(
     maintenanceTermsVersion: String,
     maintenanceUnlockedAt: Date,
     maintenanceUnlockPaymentId: String,
+    maintenanceUnlockOrderId: String,
     renewedFrom: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Lease',

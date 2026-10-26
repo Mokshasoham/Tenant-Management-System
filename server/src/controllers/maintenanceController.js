@@ -935,6 +935,9 @@ export const createUnlockRazorpayOrder = asyncHandler(async (req, res) => {
         }
     }
 
+    lease.maintenanceUnlockOrderId = razorpayOrderId;
+    await lease.save();
+
     res.status(201).json({
         success: true,
         data: {
@@ -969,6 +972,11 @@ export const verifyUnlockRazorpayPayment = asyncHandler(async (req, res) => {
 
     if (!tenantIds.includes(lease.tenant.toString()) && req.user.role !== 'admin') {
         throw new AppError('You are not authorized to unlock maintenance for this lease', 403);
+    }
+
+    // Order binding guard: order must have been initiated for this lease
+    if (!lease.maintenanceUnlockOrderId || lease.maintenanceUnlockOrderId !== razorpayOrderId) {
+        throw new AppError('Razorpay order was not initiated for this maintenance unlock request', 400);
     }
 
     // Idempotency check: already unlocked with this payment ID
