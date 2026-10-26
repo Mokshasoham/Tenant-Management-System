@@ -106,7 +106,7 @@ export function CompactCard({ p, isSaved, inCompare, onSave, onCompare, onClick 
                 )}
             </div>
             <div className="flex-1 min-w-0">
-                <p className="font-black text-sm text-foreground truncate">{p.name}</p>
+                <p className="font-black text-xs sm:text-sm text-foreground line-clamp-2 break-words leading-tight">{p.name}</p>
                 <div className="flex items-center justify-between gap-1 my-0.5">
                     <p className="text-[10px] text-muted-foreground/60 truncate">📍 {p.city}</p>
                     {hasReviews ? (
@@ -385,9 +385,9 @@ export function PropertyCard({
             </div>
 
             {/* Body */}
-            <div className="p-5 sm:p-6 space-y-4">
+            <div className="p-4 sm:p-6 space-y-3.5 sm:space-y-4">
                 <div>
-                    <h3 className="text-lg font-black text-foreground truncate group-hover:text-foreground/95 transition-colors duration-200">
+                    <h3 className="text-base sm:text-lg font-black text-foreground line-clamp-2 break-words leading-snug group-hover:text-foreground/95 transition-colors duration-200">
                         {p.name}
                     </h3>
                     <p className="text-xs text-muted-foreground/75 font-semibold flex items-center gap-1.5 mt-1 truncate">
@@ -463,7 +463,15 @@ export function PropertyCard({
                 <div className="flex items-center justify-between pt-1">
                     <div className="flex items-center gap-2.5 min-w-0 pr-2">
                         {mgr?.avatar ? (
-                            <img src={mgr.avatar} alt={t('properties.manager', 'Manager')} className="w-8 h-8 rounded-xl object-cover border border-border shadow-sm flex-shrink-0" />
+                            <img 
+                                src={mgr.avatar} 
+                                alt={t('properties.manager', 'Manager')} 
+                                className="w-8 h-8 rounded-xl object-cover border border-border shadow-sm flex-shrink-0" 
+                                onError={(e) => {
+                                    e.target.onerror = null;
+                                    e.target.src = DEFAULT_PLACEHOLDER_SVG;
+                                }}
+                            />
                         ) : (
                             <div className="w-8 h-8 rounded-xl flex items-center justify-center text-[10px] font-black text-white shadow-md flex-shrink-0" style={{ background: `linear-gradient(135deg, ${color}, ${color}CC)` }}>
                                 {mgrInitial}

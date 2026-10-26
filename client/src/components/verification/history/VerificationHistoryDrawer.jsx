@@ -11,8 +11,8 @@ export const VerificationHistoryDrawer = ({ isOpen, onClose, history = [] }) => 
   return (
     <>
       <div className="fixed inset-0 bg-black/50 z-40" onClick={onClose} />
-      <div className="fixed inset-y-0 right-0 z-50 w-full max-w-md bg-card border-l border-border p-6 shadow-2xl overflow-y-auto">
-        <div className="flex items-center justify-between border-b border-border pb-4 mb-6">
+      <div className="fixed inset-y-0 right-0 z-50 w-full max-w-md bg-card border-l border-border p-4 sm:p-6 shadow-2xl overflow-y-auto">
+        <div className="flex items-center justify-between border-b border-border pb-3 sm:pb-4 mb-4 sm:mb-6">
           <div className="flex items-center gap-2">
             <History className="w-5 h-5 text-primary" />
             <h2 className="text-base font-black text-foreground">

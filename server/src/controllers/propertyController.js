@@ -7,6 +7,7 @@ import Offer from '../models/Offer.js';
 import { AppError, asyncHandler } from '../utils/errorHandling.js';
 import logger from '../utils/logger.js';
 import sharp from 'sharp';
+import crypto from 'crypto';
 import { uploadFileBuffer } from '../services/fileService.js';
 import { isSlotExpired } from '../utils/visitTimeHelper.js';
 
@@ -502,7 +503,10 @@ export const getPropertyById = asyncHandler(async (req, res) => {
 });
 
 export const createProperty = asyncHandler(async (req, res) => {
-  const userId = req.user.userId || req.user._id || req.user.id;
+  const userId = getAuthenticatedUserId(req);
+  if (!userId) {
+    throw new AppError('Authentication required', 401);
+  }
   const userRole = req.user.role || 'manager';
 
   // ══ MANAGER SUBSCRIPTION PROPERTY CAPACITY GUARD ══
@@ -531,6 +535,10 @@ export const createProperty = asyncHandler(async (req, res) => {
         coordinates: [lngNum, latNum]
       };
     }
+  }
+
+  if (publishStatus === 'published' && !reconciledLocation) {
+    throw new AppError('Valid geographic coordinates (latitude and longitude) are required to publish a property.', 400);
   }
 
   const reconciledNegotiation = validateAndReconcileNegotiation(negotiation, rentAmount);
@@ -587,6 +595,14 @@ export const updateProperty = asyncHandler(async (req, res) => {
         type: 'Point',
         coordinates: [lngNum, latNum]
       };
+    } else {
+      throw new AppError('Invalid coordinates provided. Latitude must be between -90 and 90, Longitude between -180 and 180.', 400);
+    }
+  } else if (rest.publishStatus === 'published') {
+    const effLat = updateData.location?.lat ?? existing.location?.lat;
+    const effLng = updateData.location?.lng ?? existing.location?.lng;
+    if (effLat === undefined || effLng === undefined || isNaN(Number(effLat)) || isNaN(Number(effLng))) {
+      throw new AppError('Valid geographic coordinates are required before publishing this property.', 400);
     }
   }
 
@@ -705,14 +721,24 @@ export const getPropertyStats = asyncHandler(async (req, res) => {
 
 export const uploadPropertyMedia = asyncHandler(async (req, res) => {
   const { id } = req.params;
+  const userId = getAuthenticatedUserId(req);
+
+  if (!userId) {
+    throw new AppError('Authentication required', 401);
+  }
+
   const property = await Property.findById(id);
 
   if (!property) {
     throw new AppError('Property not found', 404);
   }
 
-  if (req.user.role !== 'admin' && property.owner.toString() !== req.user.userId && property.manager?.toString() !== req.user.userId) {
-    throw new AppError('Unauthorized to upload media for this property', 403);
+  const isOwner = property.owner && property.owner.toString() === userId.toString();
+  const isManager = property.manager && property.manager.toString() === userId.toString();
+  const isAdmin = req.user?.role === 'admin';
+
+  if (!isAdmin && !isOwner && !isManager) {
+    throw new AppError('Unauthorized: You do not have permission to upload media for this property', 403);
   }
 
   if (!req.files || req.files.length === 0) {
@@ -723,8 +749,7 @@ export const uploadPropertyMedia = asyncHandler(async (req, res) => {
     req.files.map(async (file) => {
       let processedBuffer = file.buffer;
       let mimeType = file.mimetype;
-      let filename = `property-${id}-${Date.now()}-${Math.random().toString(36).substring(7)}`;
-      let isVideo = file.mimetype.startsWith('video/');
+      let isVideo = file.mimetype?.startsWith('video/');
 
       if (!isVideo) {
         processedBuffer = await sharp(file.buffer)
@@ -732,17 +757,19 @@ export const uploadPropertyMedia = asyncHandler(async (req, res) => {
           .webp({ quality: 80 })
           .toBuffer();
         mimeType = 'image/webp';
-        filename += '.webp';
-      } else {
-        const ext = file.originalname.split('.').pop();
-        filename += `.${ext}`;
       }
+
+      // Compute sha256 to enable deterministic storage deduplication
+      const sha256 = crypto.createHash('sha256').update(processedBuffer).digest('hex');
+      const ext = isVideo ? (file.originalname ? file.originalname.split('.').pop() : 'mp4') : 'webp';
+      const filename = `property-${id}-${sha256.substring(0, 16)}.${ext}`;
 
       const uploadResult = await uploadFileBuffer({
         buffer: processedBuffer,
         filename,
         mimeType,
         category: 'properties',
+        uploaderId: userId,
         relatedEntityId: property._id,
         relatedModelName: 'Property'
       });
@@ -756,13 +783,36 @@ export const uploadPropertyMedia = asyncHandler(async (req, res) => {
     })
   );
 
-  property.media = [...(property.media || []), ...mediaUrls];
-  
-  // Synchronize legacy images and videos arrays
+  // Robust deduplication against existing media on the property
+  const existingMedia = property.media || [];
+  const seenIdentifiers = new Set();
+  existingMedia.forEach((m) => {
+    if (m.key) seenIdentifiers.add(m.key);
+    if (m.fileId) seenIdentifiers.add(m.fileId.toString());
+    if (m.url) seenIdentifiers.add(m.url);
+  });
+
+  const uniqueNewMedia = [];
+  for (const item of mediaUrls) {
+    const hasKey = item.key && seenIdentifiers.has(item.key);
+    const hasFileId = item.fileId && seenIdentifiers.has(item.fileId.toString());
+    const hasUrl = item.url && seenIdentifiers.has(item.url);
+
+    if (!hasKey && !hasFileId && !hasUrl) {
+      uniqueNewMedia.push(item);
+      if (item.key) seenIdentifiers.add(item.key);
+      if (item.fileId) seenIdentifiers.add(item.fileId.toString());
+      if (item.url) seenIdentifiers.add(item.url);
+    }
+  }
+
+  property.media = [...existingMedia, ...uniqueNewMedia];
+
+  // Synchronize legacy images and videos arrays (deduplicated)
   const imageUrls = property.media.filter(m => m.mediaType === 'image').map(m => m.url);
   const videoUrls = property.media.filter(m => m.mediaType === 'video').map(m => m.url);
-  if (imageUrls.length > 0) property.images = imageUrls;
-  if (videoUrls.length > 0) property.videos = videoUrls;
+  property.images = Array.from(new Set(imageUrls.filter(Boolean)));
+  property.videos = Array.from(new Set(videoUrls.filter(Boolean)));
 
   await property.save();
 

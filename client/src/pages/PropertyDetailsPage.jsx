@@ -1149,7 +1149,11 @@ export default function PropertyDetailsPage() {
                                                     src={activeMediaItem.url}
                                                     className="w-full h-full object-cover"
                                                     alt={property.name}
-                                                    onError={() => setMediaLoadErrors(p => ({ ...p, [activeMediaItem.url]: true }))}
+                                                    onError={(e) => {
+                                                        e.target.onerror = null;
+                                                        e.target.src = DEFAULT_PLACEHOLDER_SVG;
+                                                        setMediaLoadErrors(p => ({ ...p, [activeMediaItem.url]: true }));
+                                                    }}
                                                 />
                                             )}
                                         </motion.div>
@@ -1274,10 +1278,10 @@ export default function PropertyDetailsPage() {
                     </div>
 
                     {/* Property Intel */}
-                    <div className="p-8 rounded-[2.5rem] bg-card border border-border shadow-sm space-y-8 transition-colors">
-                        <div className="flex flex-wrap items-start justify-between gap-6">
-                            <div className="space-y-2">
-                                <div className="flex items-center gap-2">
+                    <div className="p-4 sm:p-6 lg:p-8 rounded-3xl sm:rounded-[2.5rem] bg-card border border-border shadow-sm space-y-6 sm:space-y-8 transition-colors">
+                        <div className="flex flex-wrap items-start justify-between gap-4 sm:gap-6">
+                            <div className="space-y-2 min-w-0 flex-1">
+                                <div className="flex items-center gap-2 flex-wrap">
                                     <span className="px-3 py-1 rounded-full bg-blue-500/20 text-blue-400 text-[10px] font-black uppercase tracking-widest">
                                         {t(`properties.type_${property.type?.toLowerCase()}`, property.type)}
                                     </span>
@@ -1304,9 +1308,9 @@ export default function PropertyDetailsPage() {
                                         </span>
                                     )}
                                 </div>
-                                <h1 className="text-4xl font-black text-foreground">{property.name}</h1>
-                                <p className="text-muted-foreground flex items-center gap-2">
-                                    <MapPin className="w-4 h-4 text-rose-500" /> {property.city}, {property.address}
+                                <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black text-foreground break-words leading-tight">{property.name}</h1>
+                                <p className="text-muted-foreground flex items-center gap-2 text-xs sm:text-base break-words flex-wrap">
+                                    <MapPin className="w-4 h-4 text-rose-500 shrink-0" /> <span>{property.city}, {property.address}</span>
                                 </p>
                                 {(() => {
                                     const reviewCount = property?.verifiedReviewCount !== undefined ? property.verifiedReviewCount : (property?.reviewCount || 0);
@@ -1751,9 +1755,9 @@ export default function PropertyDetailsPage() {
                                ═══════════════════════════════════════════════════════════ */
                             <div className="space-y-8">
                                 {/* Booking Card */}
-                                <div id="booking-card" className="sticky top-8 p-6 sm:p-7 xl:p-8 rounded-[2.5rem] bg-gradient-to-br from-indigo-600 to-blue-700 dark:from-indigo-900 dark:to-blue-950 shadow-2xl shadow-primary/20 border border-white/10 space-y-6 min-w-0">
+                                <div id="booking-card" className="sticky top-8 p-4 sm:p-7 xl:p-8 rounded-3xl sm:rounded-[2.5rem] bg-gradient-to-br from-indigo-600 to-blue-700 dark:from-indigo-900 dark:to-blue-950 shadow-2xl shadow-primary/20 border border-white/10 space-y-4 sm:space-y-6 min-w-0">
                                     <div>
-                                        <h3 className="text-2xl font-black text-white">
+                                        <h3 className="text-xl sm:text-2xl font-black text-white break-words">
                                             {property.bookingType === 'free' ? t('properties.requestDemoBooking', 'Request Demo Booking') : t('properties.bookThisPlace', 'Book this place')}
                                         </h3>
                                         <p className="text-white/60 text-[10px] font-black uppercase tracking-wider">
@@ -2579,6 +2583,10 @@ export default function PropertyDetailsPage() {
                                                 src={mgr.avatar}
                                                 alt={managerName || 'Manager'}
                                                 className="w-14 h-14 rounded-2xl object-cover border border-border shadow-md"
+                                                onError={(e) => {
+                                                    e.target.onerror = null;
+                                                    e.target.src = DEFAULT_PLACEHOLDER_SVG;
+                                                }}
                                             />
                                         ) : (
                                             <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 dark:from-emerald-500 dark:to-cyan-600 flex items-center justify-center text-xl font-black text-white shadow-lg shadow-emerald-500/20">
@@ -2766,13 +2774,13 @@ export default function PropertyDetailsPage() {
                         animate={{ opacity: 1, y: 0, scale: 1 }}
                         exit={{ opacity: 0, y: -20, scale: 0.95 }}
                         className={cn(
-                            "fixed top-6 left-1/2 -translate-x-1/2 z-[110] px-6 py-3 rounded-full text-xs font-black shadow-2xl backdrop-blur-md flex items-center gap-2 border",
+                            "fixed top-6 left-1/2 -translate-x-1/2 z-[110] max-w-[calc(100vw-32px)] px-4 sm:px-6 py-2.5 sm:py-3 rounded-full text-xs font-black shadow-2xl backdrop-blur-md flex items-center gap-2 border text-center",
                             toastMessage.type === 'error'
                                 ? "bg-rose-500/95 text-white border-rose-400/40 shadow-rose-500/20"
                                 : "bg-slate-950/95 text-emerald-400 border-emerald-500/40 shadow-emerald-950/40"
                         )}
                     >
-                        <span>{toastMessage.text}</span>
+                        <span className="truncate">{toastMessage.text}</span>
                     </motion.div>
                 )}
             </AnimatePresence>
@@ -2784,25 +2792,25 @@ export default function PropertyDetailsPage() {
                         initial={{ y: 80, opacity: 0 }}
                         animate={{ y: 0, opacity: 1 }}
                         exit={{ y: 80, opacity: 0 }}
-                        className="fixed bottom-8 left-1/2 -translate-x-1/2 z-[100] flex items-center gap-4 px-6 py-3 rounded-[1.75rem] bg-slate-950/95 text-white shadow-2xl shadow-emerald-950/60 border border-emerald-500/40 backdrop-blur-md"
+                        className="fixed bottom-6 sm:bottom-8 left-1/2 -translate-x-1/2 z-[100] max-w-[calc(100vw-24px)] w-max flex items-center gap-2 sm:gap-4 px-3 sm:px-6 py-2 sm:py-3 rounded-[1.75rem] bg-slate-950/95 text-white shadow-2xl shadow-emerald-950/60 border border-emerald-500/40 backdrop-blur-md"
                     >
-                        <Scale className="w-5 h-5 text-emerald-400 flex-shrink-0" />
-                        <span className="text-white font-black text-xs whitespace-nowrap">
+                        <Scale className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400 flex-shrink-0" />
+                        <span className="text-white font-black text-[11px] sm:text-xs truncate max-w-[110px] xs:max-w-[140px] sm:max-w-none">
                             {compareList.length} {compareList.length > 1 ? t('properties.propertiesSelected', 'properties selected') : t('properties.propertySelected', 'property selected')}
                         </span>
                         <button
                             type="button"
                             onClick={() => navigate('/compare', { state: { compareList } })}
-                            className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-wider transition-all shadow-md cursor-pointer"
+                            className="px-2.5 sm:px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[10px] sm:text-xs uppercase tracking-wider transition-all shadow-md cursor-pointer shrink-0"
                         >
                             {t('properties.compareNow', 'Compare Now →')}
                         </button>
                         <button
                             type="button"
                             onClick={() => setCompareList([])}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-all cursor-pointer"
+                            className="p-1 sm:p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-all cursor-pointer shrink-0"
                         >
-                            <X className="w-4 h-4" />
+                            <X className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                         </button>
                     </motion.div>
                 )}
@@ -2820,65 +2828,65 @@ export default function PropertyDetailsPage() {
                             animate={{ x: 0 }}
                             exit={{ x: '100%' }}
                             transition={{ type: 'spring', damping: 25, stiffness: 220 }}
-                            className="w-full max-w-lg h-full bg-card border-l border-border p-6 flex flex-col justify-between shadow-2xl overflow-y-auto"
+                            className="w-full max-w-lg h-full bg-card border-l border-border p-4 sm:p-6 flex flex-col justify-between shadow-2xl overflow-y-auto"
                             onClick={(e) => e.stopPropagation()}
                         >
-                            <div className="space-y-6">
+                            <div className="space-y-4 sm:space-y-6">
                                 {/* Drawer Header */}
-                                <div className="flex items-center justify-between pb-4 border-b border-border">
-                                    <div className="space-y-1">
+                                <div className="flex items-center justify-between pb-3 sm:pb-4 border-b border-border gap-2">
+                                    <div className="space-y-1 min-w-0 flex-1 pr-2">
                                         <span className="text-[10px] font-black uppercase tracking-[0.25em] text-indigo-400">
                                             {t('properties.propertyInformation', 'Property Information')}
                                         </span>
-                                        <h2 className="text-xl font-black text-foreground truncate">
+                                        <h2 className="text-base sm:text-xl font-black text-foreground line-clamp-2 break-words leading-snug">
                                             {property.name}
                                         </h2>
                                     </div>
                                     <button
                                         onClick={() => setShowInfoDrawer(false)}
-                                        className="p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted transition-all cursor-pointer"
+                                        className="p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted transition-all cursor-pointer shrink-0"
                                     >
                                         <X className="w-5 h-5" />
                                     </button>
                                 </div>
 
                                 {/* Section 1: Basic Information */}
-                                <div className="space-y-3">
+                                <div className="space-y-2.5 sm:space-y-3">
                                     <h3 className="text-xs font-black uppercase tracking-wider text-muted-foreground">{t('properties.basicInformation', 'Basic Information')}</h3>
-                                    <div className="grid grid-cols-2 gap-3 text-xs">
-                                        <div className="p-3 rounded-2xl bg-muted/50 border border-border/60">
+                                    <div className="grid grid-cols-2 gap-2 sm:gap-3 text-xs">
+                                        <div className="p-2.5 sm:p-3 rounded-2xl bg-muted/50 border border-border/60 min-w-0">
                                             <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.propertyName', 'Property Name')}</span>
                                             <span className="font-bold text-foreground truncate block mt-0.5">{property.name || t('properties.notAvailable', 'Not available')}</span>
                                         </div>
-                                        <div className="p-3 rounded-2xl bg-muted/50 border border-border/60">
+                                        <div className="p-2.5 sm:p-3 rounded-2xl bg-muted/50 border border-border/60 min-w-0">
                                             <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.propertyId', 'Property ID')}</span>
-                                            <span className="font-bold text-indigo-400 truncate block mt-0.5 font-mono">
+                                            <span className="font-bold text-indigo-400 truncate block mt-0.5 font-mono text-[10px] sm:text-xs">
                                                 PROP-{property._id?.substring(property._id.length - 6).toUpperCase() || 'N/A'}
                                             </span>
                                         </div>
-                                        <div className="p-3 rounded-2xl bg-muted/50 border border-border/60">
+                                        <div className="p-2.5 sm:p-3 rounded-2xl bg-muted/50 border border-border/60 min-w-0">
                                             <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.propertyType', 'Property Type')}</span>
-                                            <span className="font-bold text-foreground capitalize block mt-0.5">{property.type || t('properties.notAvailable', 'Not available')}</span>
+                                            <span className="font-bold text-foreground capitalize block mt-0.5 truncate">{property.type || t('properties.notAvailable', 'Not available')}</span>
                                         </div>
-                                        <div className="p-3 rounded-2xl bg-muted/50 border border-border/60">
+                                        <div className="p-2.5 sm:p-3 rounded-2xl bg-muted/50 border border-border/60 min-w-0">
                                             <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.availability', 'Availability')}</span>
-                                            <span className="font-bold text-emerald-400 capitalize block mt-0.5">{property.status || t('properties.statusAvailable', 'Available')}</span>
+                                            <span className="font-bold text-emerald-400 capitalize block mt-0.5 truncate">{property.status || t('properties.statusAvailable', 'Available')}</span>
                                         </div>
                                     </div>
 
                                     {/* Verification Status Banner */}
                                     <div className={cn(
-                                        "p-3.5 rounded-2xl border flex items-center gap-3 text-xs font-bold shadow-sm",
+                                        "p-3 sm:p-3.5 rounded-2xl border flex items-center gap-2.5 sm:gap-3 text-xs font-bold shadow-sm",
                                         (property.verificationStatus === 'verified' || property.verifiedBadge)
                                             ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
                                             : "bg-amber-500/10 border-amber-500/30 text-amber-400"
                                     )}>
                                         <ShieldCheck className="w-5 h-5 flex-shrink-0" />
-                                        <div>
-                                            <p className="font-black">
+                                        <div className="min-w-0">
+                                            <p className="font-black truncate">
                                                 {(property.verificationStatus === 'verified' || property.verifiedBadge) ? t('properties.verifiedProperty', '✓ Verified Property') : t('properties.pendingVerification', 'Pending Verification')}
                                             </p>
-                                            <p className="text-[10px] opacity-80 font-normal mt-0.5">
+                                            <p className="text-[10px] opacity-80 font-normal mt-0.5 break-words">
                                                 {(property.verificationStatus === 'verified' || property.verifiedBadge) ? t('properties.verifiedByAuditDesc', 'Verified by TMS Audit & Safety Standards') : t('properties.undergoingVerificationDesc', 'Property is undergoing background verification')}
                                             </p>
                                         </div>
@@ -2886,26 +2894,26 @@ export default function PropertyDetailsPage() {
                                 </div>
 
                                 {/* Section 2: Location */}
-                                <div className="space-y-3">
+                                <div className="space-y-2.5 sm:space-y-3">
                                     <h3 className="text-xs font-black uppercase tracking-wider text-muted-foreground">{t('properties.locationAndCoordinates', 'Location & Coordinates')}</h3>
                                     <div className="space-y-2 text-xs">
-                                        <div className="p-3.5 rounded-2xl bg-muted/50 border border-border/60 flex items-start gap-2.5">
+                                        <div className="p-2.5 sm:p-3.5 rounded-2xl bg-muted/50 border border-border/60 flex items-start gap-2 sm:gap-2.5 min-w-0">
                                             <MapPin className="w-4 h-4 text-rose-500 mt-0.5 flex-shrink-0" />
-                                            <div>
+                                            <div className="min-w-0">
                                                 <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.fullAddress', 'Full Address')}</span>
-                                                <span className="font-bold text-foreground block mt-0.5">
+                                                <span className="font-bold text-foreground block mt-0.5 break-words">
                                                     {property.address || t('properties.notAvailable', 'Not available')}{property.city ? `, ${property.city}` : ''} {property.state || ''} {property.zipCode || ''}
                                                 </span>
                                             </div>
                                         </div>
-                                        <div className="grid grid-cols-2 gap-3">
-                                            <div className="p-3 rounded-2xl bg-muted/50 border border-border/60">
+                                        <div className="grid grid-cols-2 gap-2 sm:gap-3">
+                                            <div className="p-2.5 sm:p-3 rounded-2xl bg-muted/50 border border-border/60 min-w-0">
                                                 <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.city', 'City')}</span>
-                                                <span className="font-bold text-foreground block mt-0.5">{property.city || t('properties.notAvailable', 'Not available')}</span>
+                                                <span className="font-bold text-foreground block mt-0.5 truncate">{property.city || t('properties.notAvailable', 'Not available')}</span>
                                             </div>
-                                            <div className="p-3 rounded-2xl bg-muted/50 border border-border/60">
+                                            <div className="p-2.5 sm:p-3 rounded-2xl bg-muted/50 border border-border/60 min-w-0">
                                                 <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.geoCoordinates', 'Geo Coordinates')}</span>
-                                                <span className="font-bold text-foreground font-mono text-[11px] block mt-0.5">
+                                                <span className="font-bold text-foreground font-mono text-[10px] sm:text-[11px] block mt-0.5 truncate">
                                                     {property.location?.lat && property.location?.lng 
                                                         ? `${property.location.lat.toFixed(4)}, ${property.location.lng.toFixed(4)}`
                                                         : t('properties.notAvailable', 'Not available')}
@@ -2916,58 +2924,58 @@ export default function PropertyDetailsPage() {
                                 </div>
 
                                 {/* Section 3: Financials & Specifications */}
-                                <div className="space-y-3">
+                                <div className="space-y-2.5 sm:space-y-3">
                                     <h3 className="text-xs font-black uppercase tracking-wider text-muted-foreground font-bold">{t('properties.specsAndPricing', 'Specs & Pricing')}</h3>
-                                    <div className="grid grid-cols-2 gap-3 text-xs">
-                                        <div className="p-3 rounded-2xl bg-muted/50 border border-border/60">
+                                    <div className="grid grid-cols-2 gap-2 sm:gap-3 text-xs">
+                                        <div className="p-2.5 sm:p-3 rounded-2xl bg-muted/50 border border-border/60 min-w-0">
                                             <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.monthlyRent', 'Monthly Rent')}</span>
-                                            <span className="font-black text-emerald-400 text-sm block mt-0.5">
+                                            <span className="font-black text-emerald-400 text-xs sm:text-sm block mt-0.5 truncate">
                                                 {formatCurrency(property.rentAmount)}
                                             </span>
                                         </div>
-                                        <div className="p-3 rounded-2xl bg-muted/50 border border-border/60">
+                                        <div className="p-2.5 sm:p-3 rounded-2xl bg-muted/50 border border-border/60 min-w-0">
                                             <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.securityDeposit', 'Security Deposit')}</span>
-                                            <span className="font-black text-foreground text-sm block mt-0.5">
+                                            <span className="font-black text-foreground text-xs sm:text-sm block mt-0.5 truncate">
                                                 {formatCurrency(property.depositAmount)}
                                             </span>
                                         </div>
-                                        <div className="p-3 rounded-2xl bg-muted/50 border border-border/60">
+                                        <div className="p-2.5 sm:p-3 rounded-2xl bg-muted/50 border border-border/60 min-w-0">
                                             <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.specBedrooms', 'Bedrooms')}</span>
-                                            <span className="font-bold text-foreground block mt-0.5">{property.bedrooms ? `${property.bedrooms} ${t('properties.bed', 'Bed')}` : t('properties.notAvailable', 'Not available')}</span>
+                                            <span className="font-bold text-foreground block mt-0.5 truncate">{property.bedrooms ? `${property.bedrooms} ${t('properties.bed', 'Bed')}` : t('properties.notAvailable', 'Not available')}</span>
                                         </div>
-                                        <div className="p-3 rounded-2xl bg-muted/50 border border-border/60">
+                                        <div className="p-2.5 sm:p-3 rounded-2xl bg-muted/50 border border-border/60 min-w-0">
                                             <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.specBathrooms', 'Bathrooms')}</span>
-                                            <span className="font-bold text-foreground block mt-0.5">{property.bathrooms ? `${property.bathrooms} ${t('properties.bath', 'Bath')}` : t('properties.notAvailable', 'Not available')}</span>
+                                            <span className="font-bold text-foreground block mt-0.5 truncate">{property.bathrooms ? `${property.bathrooms} ${t('properties.bath', 'Bath')}` : t('properties.notAvailable', 'Not available')}</span>
                                         </div>
-                                        <div className="p-3 rounded-2xl bg-muted/50 border border-border/60">
+                                        <div className="p-2.5 sm:p-3 rounded-2xl bg-muted/50 border border-border/60 min-w-0">
                                             <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.areaSqFt', 'Area (SqFt)')}</span>
-                                            <span className="font-bold text-foreground block mt-0.5">{property.squareFeet ? `${property.squareFeet} ${t('properties.sqft', 'sqft')}` : t('properties.notAvailable', 'Not available')}</span>
+                                            <span className="font-bold text-foreground block mt-0.5 truncate">{property.squareFeet ? `${property.squareFeet} ${t('properties.sqft', 'sqft')}` : t('properties.notAvailable', 'Not available')}</span>
                                         </div>
-                                        <div className="p-3 rounded-2xl bg-muted/50 border border-border/60">
+                                        <div className="p-2.5 sm:p-3 rounded-2xl bg-muted/50 border border-border/60 min-w-0">
                                             <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.furnishing', 'Furnishing')}</span>
-                                            <span className="font-bold text-foreground capitalize block mt-0.5">{property.furnishing || t('properties.notAvailable', 'Not available')}</span>
+                                            <span className="font-bold text-foreground capitalize block mt-0.5 truncate">{property.furnishing || t('properties.notAvailable', 'Not available')}</span>
                                         </div>
-                                        <div className="p-3 rounded-2xl bg-muted/50 border border-border/60">
+                                        <div className="p-2.5 sm:p-3 rounded-2xl bg-muted/50 border border-border/60 min-w-0">
                                             <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.floor', 'Floor')}</span>
-                                            <span className="font-bold text-foreground block mt-0.5">
+                                            <span className="font-bold text-foreground block mt-0.5 truncate">
                                                 {property.floor ? `${t('properties.floorPrefix', 'Floor')} ${property.floor}${property.totalFloors ? ` ${t('properties.ofTotalFloors', 'of')} ${property.totalFloors}` : ''}` : t('properties.notAvailable', 'Not available')}
                                             </span>
                                         </div>
-                                        <div className="p-3 rounded-2xl bg-muted/50 border border-border/60">
+                                        <div className="p-2.5 sm:p-3 rounded-2xl bg-muted/50 border border-border/60 min-w-0">
                                             <span className="text-muted-foreground block text-[10px] font-bold">{t('properties.bookingType', 'Booking Type')}</span>
-                                            <span className="font-bold text-foreground uppercase block mt-0.5">{property.bookingType || t('properties.paid', 'Paid')}</span>
+                                            <span className="font-bold text-foreground uppercase block mt-0.5 truncate">{property.bookingType || t('properties.paid', 'Paid')}</span>
                                         </div>
                                     </div>
                                 </div>
 
                                 {/* Section 4: Amenities */}
-                                <div className="space-y-3">
+                                <div className="space-y-2.5 sm:space-y-3">
                                     <h3 className="text-xs font-black uppercase tracking-wider text-muted-foreground">{t('properties.amenities', 'Amenities')}</h3>
                                     {property.amenities && property.amenities.length > 0 ? (
-                                        <div className="flex flex-wrap gap-2">
+                                        <div className="flex flex-wrap gap-1.5 sm:gap-2">
                                             {property.amenities.map((am, i) => (
-                                                <span key={i} className="px-3 py-1.5 rounded-xl bg-muted border border-border text-xs font-bold text-foreground flex items-center gap-1.5">
-                                                    <Check className="w-3.5 h-3.5 text-emerald-400" /> {am}
+                                                <span key={i} className="px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-xl bg-muted border border-border text-[11px] sm:text-xs font-bold text-foreground flex items-center gap-1.5">
+                                                    <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> <span className="break-words">{am}</span>
                                                 </span>
                                             ))}
                                         </div>
@@ -2977,30 +2985,30 @@ export default function PropertyDetailsPage() {
                                 </div>
 
                                 {/* Section 5: Property Rules & Policies */}
-                                <div className="space-y-3">
+                                <div className="space-y-2.5 sm:space-y-3">
                                     <h3 className="text-xs font-black uppercase tracking-wider text-muted-foreground">{t('properties.policiesAndRules', 'Policies & Rules')}</h3>
-                                    <div className="p-4 rounded-2xl bg-muted/50 border border-border/60 space-y-2 text-xs">
-                                        <div className="flex justify-between items-center py-1 border-b border-border/40">
-                                            <span className="text-muted-foreground">{t('properties.cancellationPolicy', 'Cancellation Policy')}</span>
-                                            <span className="font-bold text-foreground uppercase">{property.cancellationPolicy || 'Flexible'}</span>
+                                    <div className="p-3 sm:p-4 rounded-2xl bg-muted/50 border border-border/60 space-y-2 text-xs">
+                                        <div className="flex justify-between items-center py-1 border-b border-border/40 gap-2">
+                                            <span className="text-muted-foreground min-w-0">{t('properties.cancellationPolicy', 'Cancellation Policy')}</span>
+                                            <span className="font-bold text-foreground uppercase shrink-0 text-right">{property.cancellationPolicy || 'Flexible'}</span>
                                         </div>
-                                        <div className="flex justify-between items-center py-1 border-b border-border/40">
-                                            <span className="text-muted-foreground">{t('properties.minimumRentDuration', 'Minimum Rent Duration')}</span>
-                                            <span className="font-bold text-foreground">{property.minRentDuration || 1} {property.minRentDurationUnit || 'months'}</span>
+                                        <div className="flex justify-between items-center py-1 border-b border-border/40 gap-2">
+                                            <span className="text-muted-foreground min-w-0">{t('properties.minimumRentDuration', 'Minimum Rent Duration')}</span>
+                                            <span className="font-bold text-foreground shrink-0 text-right">{property.minRentDuration || 1} {property.minRentDurationUnit || 'months'}</span>
                                         </div>
-                                        <div className="flex justify-between items-center py-1">
-                                            <span className="text-muted-foreground">{t('properties.visitorSafetyRules', 'Visitor & Safety Rules')}</span>
-                                            <span className="font-bold text-foreground">{t('properties.standardAgreementApplies', 'Standard Tenant Agreement Applies')}</span>
+                                        <div className="flex justify-between items-center py-1 gap-2">
+                                            <span className="text-muted-foreground min-w-0">{t('properties.visitorSafetyRules', 'Visitor & Safety Rules')}</span>
+                                            <span className="font-bold text-foreground shrink-0 text-right">{t('properties.standardAgreementApplies', 'Standard Tenant Agreement Applies')}</span>
                                         </div>
                                     </div>
                                 </div>
                             </div>
 
                             {/* Drawer Footer */}
-                            <div className="pt-6 border-t border-border mt-6">
+                            <div className="pt-4 sm:pt-6 border-t border-border mt-4 sm:mt-6">
                                 <button
                                     onClick={() => setShowInfoDrawer(false)}
-                                    className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-lg shadow-indigo-600/20"
+                                    className="w-full py-3 sm:py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs uppercase tracking-wider transition-all cursor-pointer shadow-lg shadow-indigo-600/20"
                                 >
                                     {t('properties.closeInformation', 'Close Information')}
                                 </button>

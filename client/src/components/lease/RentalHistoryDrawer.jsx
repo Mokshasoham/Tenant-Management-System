@@ -162,7 +162,7 @@ export default function RentalHistoryDrawer({ open, onClose }) {
             />
 
             {/* Slide-out Drawer Panel */}
-            <div className="fixed inset-y-0 right-0 max-w-full flex pl-4 sm:pl-10 pointer-events-none">
+            <div className="fixed inset-y-0 right-0 max-w-full flex pl-0 sm:pl-10 pointer-events-none">
                 <motion.div
                     ref={drawerRef}
                     initial={{ x: '100%' }}
@@ -172,21 +172,21 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                     className="w-screen max-w-xl bg-card border-l border-border/80 shadow-2xl flex flex-col pointer-events-auto overflow-hidden"
                 >
                     {/* Top Drawer Header */}
-                    <div className="px-6 py-5 border-b border-border/80 flex items-center justify-between bg-gradient-to-r from-card via-muted/30 to-card">
-                        <div className="flex items-center gap-3.5">
-                            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-500/20 to-teal-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 flex items-center justify-center shadow-lg shadow-emerald-500/10 shrink-0">
+                    <div className="px-4 sm:px-6 py-3.5 sm:py-5 border-b border-border/80 flex items-center justify-between bg-gradient-to-r from-card via-muted/30 to-card">
+                        <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 pr-2">
+                            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-emerald-500/20 to-teal-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 flex items-center justify-center shadow-lg shadow-emerald-500/10 shrink-0">
                                 <History className="w-5 h-5 animate-spin-slow" />
                             </div>
-                            <div>
+                            <div className="min-w-0">
                                 <div className="flex items-center gap-2">
-                                    <span className="text-[10px] font-black uppercase tracking-[0.25em] text-emerald-600 dark:text-emerald-400">
+                                    <span className="text-[10px] font-black uppercase tracking-[0.25em] text-emerald-600 dark:text-emerald-400 truncate">
                                         {t('lease.residentPortfolioBadge', 'Resident Portfolio')}
                                     </span>
                                 </div>
-                                <h2 id="rental-journey-title" className="text-lg font-black text-foreground tracking-tight flex items-center gap-2">
+                                <h2 id="rental-journey-title" className="text-base sm:text-lg font-black text-foreground tracking-tight flex items-center gap-2 truncate">
                                     {t('lease.journeyTitle', 'Rental Journey')}
                                 </h2>
-                                <p className="text-xs text-muted-foreground font-medium">
+                                <p className="text-xs text-muted-foreground font-medium truncate">
                                     {t('lease.journeySubtitle', 'Your previous homes, stays & rental agreements')}
                                 </p>
                             </div>
@@ -196,14 +196,14 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                             type="button"
                             onClick={onClose}
                             aria-label={t('lease.journeyTitle', 'Close rental journey')}
-                            className="p-2.5 rounded-2xl text-muted-foreground hover:text-foreground hover:bg-muted/80 border border-transparent hover:border-border transition-all cursor-pointer"
+                            className="p-2 sm:p-2.5 rounded-2xl text-muted-foreground hover:text-foreground hover:bg-muted/80 border border-transparent hover:border-border transition-all cursor-pointer shrink-0"
                         >
                             <X className="w-5 h-5" />
                         </button>
                     </div>
 
                     {/* Main Scrollable Drawer Content */}
-                    <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
+                    <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 sm:space-y-6">
                         {/* Loading State Skeleton */}
                         {loading && (
                             <div className="space-y-5 animate-pulse">
@@ -679,7 +679,7 @@ export default function RentalHistoryDrawer({ open, onClose }) {
 
                                                             {/* Bottom Image Details */}
                                                             <div className="space-y-0.5">
-                                                                <h4 className="text-base sm:text-lg font-black text-white tracking-tight drop-shadow-md truncate group-hover:text-emerald-300 transition-colors">
+                                                                <h4 className="text-sm sm:text-base font-black text-white tracking-tight drop-shadow-md line-clamp-2 break-words leading-snug group-hover:text-emerald-300 transition-colors">
                                                                     {prop.name || 'Rental Agreement'}
                                                                 </h4>
                                                                 <p className="text-xs text-white/80 flex items-center gap-1.5 truncate">
@@ -694,7 +694,7 @@ export default function RentalHistoryDrawer({ open, onClose }) {
 
                                                     {/* Card Body Information */}
                                                     <div className="p-4 sm:p-4.5 space-y-3">
-                                                        <div className="flex items-center justify-between gap-2">
+                                                        <div className="flex flex-col xs:flex-row xs:items-center justify-between gap-2">
                                                             <div>
                                                                 <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground/70 block">
                                                                     Monthly Rent

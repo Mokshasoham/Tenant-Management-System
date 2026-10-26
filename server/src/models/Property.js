@@ -313,7 +313,10 @@ propertySchema.pre('save', function (next) {
 
   // Auto-sync the geo coordinates if lat/lng are modified manually
   if (this.isModified('location.lat') || this.isModified('location.lng')) {
-    this.geo.coordinates = [this.location.lng, this.location.lat];
+    if (this.location && typeof this.location.lat === 'number' && typeof this.location.lng === 'number') {
+      if (!this.geo) this.geo = { type: 'Point', coordinates: [this.location.lng, this.location.lat] };
+      else this.geo.coordinates = [this.location.lng, this.location.lat];
+    }
   }
 
   // Auto-sync images and videos from media array for frontend/backward compatibility

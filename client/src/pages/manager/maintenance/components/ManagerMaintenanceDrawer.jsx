@@ -56,25 +56,25 @@ export default function ManagerMaintenanceDrawer({ request, onOpenAssignModal, o
         exit={{ x: '100%' }}
         transition={{ type: 'spring', damping: 25, stiffness: 200 }}
         className={cn(
-          "w-full max-w-lg h-full p-6 space-y-6 overflow-y-auto border-l shadow-2xl backdrop-blur-2xl",
+          "w-full max-w-lg h-full p-4 sm:p-6 space-y-4 sm:space-y-6 overflow-y-auto border-l shadow-2xl backdrop-blur-2xl",
           theme === 'light' ? "bg-white text-slate-900 border-slate-200" : "bg-[#0c0d15] text-white border-white/15 shadow-black"
         )}
       >
-        <div className="flex justify-between items-center pb-3 border-b border-border/40">
-          <div>
+        <div className="flex justify-between items-center pb-3 border-b border-border/40 gap-2">
+          <div className="min-w-0 flex-1 pr-2">
             <span className="text-[10px] font-mono font-bold text-purple-400">
               {request.ticketNumber || request._id}
             </span>
-            <h3 className="text-lg font-black tracking-tight">{request.title}</h3>
+            <h3 className="text-base sm:text-lg font-black tracking-tight line-clamp-2 break-words leading-snug">{request.title}</h3>
           </div>
-          <button onClick={onClose} className="p-2 text-muted-foreground hover:text-foreground cursor-pointer">
+          <button onClick={onClose} className="p-2 text-muted-foreground hover:text-foreground cursor-pointer shrink-0">
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Location & Tenant info */}
-        <div className="p-4 rounded-2xl bg-purple-500/10 border border-purple-500/20 text-xs space-y-1">
-          <p className="font-extrabold text-foreground">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-purple-500/10 border border-purple-500/20 text-xs space-y-1">
+          <p className="font-extrabold text-foreground break-words">
             📍 {request.property?.name || t('maintenance.noAssignedProperties', 'Assigned Property')} · Unit {request.unit || t('common.na', 'N/A')}
           </p>
           <p className="text-[10px] text-muted-foreground">

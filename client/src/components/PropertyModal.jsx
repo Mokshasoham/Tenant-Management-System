@@ -5,14 +5,15 @@ import {
   X, UploadCloud, MapPin, XCircle, Video, Image as ImageIcon, Loader2, 
   CheckCircle2, Navigation, Layers, Compass, Sparkles, MoveLeft, MoveRight, 
   Eye, Globe, Shield, Star, Info, ArrowRight, Check, Building2, Home, Store,
-  Building, KeyRound, Bed, Bath, Square, Users, Utensils, Zap, ShieldCheck, Handshake
+  Building, KeyRound, Bed, Bath, Square, Users, Utensils, Zap, ShieldCheck, Handshake,
+  AlertTriangle, RefreshCw
 } from 'lucide-react';
 import { useLoadScript, Autocomplete } from '@react-google-maps/api';
 import { useDropzone } from 'react-dropzone';
 import { cn } from '../utils/cn';
 import { useLanguage } from '../context/LanguageContext';
 import { resolveMediaUrl, DEFAULT_PLACEHOLDER_SVG } from '../utils/propertyHelper';
-import { COMBINED_COORDS_MAP as COORDS_MAP, resolveCoordinatesFromInput, isDefaultCoordinates, DEFAULT_COORDINATES } from '../utils/locationCoordinatesHelper';
+import { COMBINED_COORDS_MAP as COORDS_MAP, resolveCoordinatesFromInput, isDefaultCoordinates, DEFAULT_COORDINATES, haversineDistanceKm } from '../utils/locationCoordinatesHelper';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 
@@ -146,6 +147,9 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
   });
 
   const [mediaFiles, setMediaFiles] = useState([]); // Array of File objects with extra preview metadata
+  const [draftPropertyId, setDraftPropertyId] = useState(property?._id || null);
+  const draftPropertyIdRef = useRef(property?._id || null);
+  const [mediaUploadFailed, setMediaUploadFailed] = useState(false);
   const [coverIndex, setCoverIndex] = useState(0);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -326,13 +330,17 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
 
   const handleAddressChange = (addressText) => {
     set('address', addressText);
+    // Preserve user manually customized or confirmed pin
+    if (isPinCustomized) {
+      return;
+    }
     const detected = resolveCoordinatesFromInput(addressText);
-    if (detected && (!isPinCustomized || isDefaultCoordinates(form.location?.lat, form.location?.lng))) {
+    if (detected && isDefaultCoordinates(form.location?.lat, form.location?.lng)) {
       setForm(p => {
         const next = { ...p, address: addressText };
         next.location = { lat: detected.lat, lng: detected.lng };
         if (detected.state && !p.state) next.state = detected.state;
-        if (detected.type === 'city' && !p.city) next.city = detected.matchedName;
+        if (detected.city && !p.city) next.city = detected.city;
         return next;
       });
     }
@@ -447,8 +455,54 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
     else if (coverIndex > index) setCoverIndex(c => c - 1);
   };
 
+    const handleRetryMediaUpload = async () => {
+    const targetPropertyId = draftPropertyIdRef.current || property?._id;
+    if (!targetPropertyId || mediaFiles.length === 0 || loading) return;
+
+    setLoading(true);
+    setError('');
+    setUploadProgress(20);
+
+    try {
+      const formData = new FormData();
+      const sortedFiles = [...mediaFiles];
+      if (coverIndex >= 0 && coverIndex < sortedFiles.length) {
+        const [coverItem] = sortedFiles.splice(coverIndex, 1);
+        sortedFiles.unshift(coverItem);
+      }
+      sortedFiles.forEach(item => formData.append('media', item.file));
+
+      setUploadProgress(60);
+      await propertyService.uploadPropertyMedia(targetPropertyId, formData);
+      setUploadProgress(90);
+
+      const targetPublishStatus = form.publishStatus || 'published';
+      if (targetPublishStatus === 'published') {
+        await propertyService.updateProperty(targetPropertyId, { publishStatus: 'published' });
+      }
+
+      setUploadProgress(100);
+      setMediaUploadFailed(false);
+      setSuccessMessage(`Media uploaded and property ${targetPublishStatus === 'published' ? 'published' : 'saved'} successfully!`);
+
+      setTimeout(() => {
+        onSave();
+      }, 800);
+    } catch (retryErr) {
+      console.error('Media upload retry error:', retryErr);
+      const msg = retryErr?.message || retryErr?.response?.data?.message || 'Media upload failed. Please try again.';
+      setError(`Media upload retry failed: ${msg}`);
+      setMediaUploadFailed(true);
+      setUploadProgress(0);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSubmit = async (e, forcedStatus = null) => {
     if (e) e.preventDefault();
+    if (loading) return; // Prevent double submission
+
     setLoading(true);
     setError('');
     setSuccessMessage('');
@@ -467,6 +521,20 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
       if (!form.address || !form.address.trim()) {
         setActiveTab('location');
         throw new Error('Property address is required.');
+      }
+      const targetPublishStatus = forcedStatus || form.publishStatus || 'published';
+      if (targetPublishStatus === 'published') {
+        const pLat = Number(form.location?.lat);
+        const pLng = Number(form.location?.lng);
+        if (isNaN(pLat) || isNaN(pLng) || pLat < -90 || pLat > 90 || pLng < -180 || pLng > 180) {
+          setActiveTab('location');
+          throw new Error('Valid map location coordinates are required before publishing.');
+        }
+        // Explicit Confirmation Guard: Require confirmed/selected pin before publishing
+        if (!isPinCustomized && (isDefaultCoordinates(pLat, pLng) || (form.city && !['bengaluru', 'bangalore'].includes(form.city.trim().toLowerCase())))) {
+          setActiveTab('location');
+          throw new Error('Please select or confirm the exact property location on the interactive map before publishing.');
+        }
       }
 
       // Type-specific dynamic validations
@@ -489,11 +557,17 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
         throw new Error('Longitude must be a valid number between -180 and +180.');
       }
 
-      const statusToUse = forcedStatus || form.publishStatus || 'published';
+      const isExistingProperty = Boolean(property?._id);
+      const hasQueuedMedia = mediaFiles.length > 0;
+
+      // Recoverable Publishing Rule: When creating a new property with media, save as draft first
+      const initialPublishStatus = (!isExistingProperty && hasQueuedMedia && targetPublishStatus === 'published')
+        ? 'draft'
+        : targetPublishStatus;
 
       const payload = {
         ...form,
-        publishStatus: statusToUse,
+        publishStatus: initialPublishStatus,
         rentAmount: Number(form.rentAmount),
         depositAmount: Number(form.depositAmount) || 0,
         bedrooms: form.bedrooms ? Number(form.bedrooms) : undefined,
@@ -547,20 +621,23 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
         }
       };
 
-      let propertyId = property?._id;
+      let propertyId = property?._id || draftPropertyIdRef.current;
       setUploadProgress(30);
 
-      if (property) {
+      if (propertyId) {
+        // Reuse existing draft or property record — NO DUPLICATE CREATION
         await propertyService.updateProperty(propertyId, payload);
       } else {
         const res = await propertyService.createProperty(payload);
-        propertyId = res.data._id || res.data?.data?._id;
+        propertyId = res.data?._id || res.data?.data?._id;
+        draftPropertyIdRef.current = propertyId;
+        setDraftPropertyId(propertyId);
       }
 
       setUploadProgress(50);
 
       // Handle Real File Uploads
-      if (mediaFiles.length > 0 && propertyId) {
+      if (hasQueuedMedia && propertyId) {
         try {
           const formData = new FormData();
           
@@ -574,15 +651,25 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
           sortedFiles.forEach(item => formData.append('media', item.file));
           setUploadProgress(75);
           await propertyService.uploadPropertyMedia(propertyId, formData);
+          setMediaUploadFailed(false);
         } catch (mediaErr) {
           console.error('Media upload error:', mediaErr);
+          setMediaUploadFailed(true);
+          setActiveTab('media');
           const mediaMsg = mediaErr?.message || mediaErr?.error || mediaErr?.response?.data?.message || (typeof mediaErr === 'string' ? mediaErr : 'Media upload failed');
-          throw new Error(`Property details saved, but media upload failed: ${mediaMsg}`);
+          const statusText = isExistingProperty ? 'Property details updated' : 'Property details saved as Draft';
+          throw new Error(`${statusText}, but media upload failed: ${mediaMsg}. Click "Retry Photo Upload" to complete.`);
         }
       }
 
+      // If media upload succeeded (or no media was queued) and user requested publish
+      if (targetPublishStatus === 'published' && initialPublishStatus === 'draft') {
+        setUploadProgress(90);
+        await propertyService.updateProperty(propertyId, { publishStatus: 'published' });
+      }
+
       setUploadProgress(100);
-      setSuccessMessage(`Property ${property ? 'updated' : 'created & published'} successfully!`);
+      setSuccessMessage(`Property ${isExistingProperty ? 'updated' : (targetPublishStatus === 'published' ? 'created & published' : 'saved as draft')} successfully!`);
       
       setTimeout(() => {
         onSave();
@@ -693,7 +780,28 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
 
         {/* Form Body Scroll Area */}
         <div className="flex-1 overflow-y-auto p-6 sm:p-8 space-y-6">
-          {error && (
+          {mediaUploadFailed && (draftPropertyIdRef.current || property?._id) && (
+            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-bold flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle className="w-5 h-5 flex-shrink-0 text-amber-500" />
+                <div>
+                  <p className="font-black text-amber-700 dark:text-amber-300">Property Details Saved as Draft</p>
+                  <p className="text-[11px] text-muted-foreground">Photos failed to upload. Click "Retry Photo Upload" to complete uploading your photos without creating duplicate listings.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={handleRetryMediaUpload}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-black text-xs uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap self-start sm:self-auto flex items-center gap-2 shadow-sm disabled:opacity-50"
+              >
+                {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                <span>Retry Photo Upload</span>
+              </button>
+            </div>
+          )}
+
+          {error && !mediaUploadFailed && (
             <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-xs font-black flex items-center gap-3">
               <XCircle className="w-5 h-5 flex-shrink-0" />
               <span>{error}</span>
@@ -1267,10 +1375,14 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
           {activeTab === 'location' && (() => {
             const detectedFromAddress = resolveCoordinatesFromInput(form.address);
             const detectedFromCity = resolveCoordinatesFromInput(form.city);
-            const activeDetected = detectedFromCity || detectedFromAddress;
-            const hasCoordMismatch = activeDetected &&
-              isDefaultCoordinates(form.location?.lat, form.location?.lng) &&
-              !isDefaultCoordinates(activeDetected.lat, activeDetected.lng);
+            const activeDetected = detectedFromAddress || detectedFromCity;
+            const distFromPin = (activeDetected && form.location?.lat && form.location?.lng)
+              ? haversineDistanceKm(form.location.lat, form.location.lng, activeDetected.lat, activeDetected.lng)
+              : null;
+            const isAtDefaultCoords = isDefaultCoordinates(form.location?.lat, form.location?.lng);
+            const hasCoordMismatch = activeDetected && (
+              isAtDefaultCoords || (distFromPin !== null && distFromPin > 5 && !isPinCustomized)
+            );
             return (
             <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
               <div className="space-y-1">
@@ -1289,14 +1401,14 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                         onPlaceChanged={() => {
                           if (autocompleteInstance) {
                             const place = autocompleteInstance.getPlace();
-                            if (place.geometry) {
+                            if (place.geometry && place.geometry.location) {
+                              const nextLat = parseFloat(place.geometry.location.lat().toFixed(6));
+                              const nextLng = parseFloat(place.geometry.location.lng().toFixed(6));
+                              setIsPinCustomized(true);
                               setForm(p => ({
                                 ...p,
                                 address: place.formatted_address || p.address,
-                                location: { 
-                                  lat: parseFloat(place.geometry.location.lat().toFixed(6)), 
-                                  lng: parseFloat(place.geometry.location.lng().toFixed(6)) 
-                                }
+                                location: { lat: nextLat, lng: nextLng }
                               }));
                             }
                           }
@@ -1387,26 +1499,37 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                       <span>{t('property.pinDrop', 'Interactive Pin Drop')}</span>
                       <span className="text-[9px] text-emerald-500 font-bold">({t('property.dragPinOrClick', 'Drag pin or click map')})</span>
                     </label>
-                    <span className="text-[10px] text-muted-foreground font-mono">
-                      {form.location?.lat !== undefined && !isNaN(Number(form.location.lat)) ? Number(form.location.lat).toFixed(4) : form.location?.lat}, {form.location?.lng !== undefined && !isNaN(Number(form.location.lng)) ? Number(form.location.lng).toFixed(4) : form.location?.lng}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {isPinCustomized && (
+                        <span className="text-[9px] text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
+                          ✓ Pin position confirmed
+                        </span>
+                      )}
+                      <span className="text-[10px] text-muted-foreground font-mono">
+                        {form.location?.lat !== undefined && !isNaN(Number(form.location.lat)) ? Number(form.location.lat).toFixed(4) : form.location?.lat}, {form.location?.lng !== undefined && !isNaN(Number(form.location.lng)) ? Number(form.location.lng).toFixed(4) : form.location?.lng}
+                      </span>
+                    </div>
                   </div>
                   <div 
                     ref={mapContainerRef} 
                     className="relative w-full h-72 sm:h-80 rounded-2xl border border-border overflow-hidden shadow-inner z-0 bg-muted"
                   />
                   {hasCoordMismatch && (
-                    <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-bold flex items-center justify-between gap-3 animate-in fade-in">
+                    <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-bold flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in">
                       <div className="flex items-center gap-2">
                         <Compass className="w-4 h-4 flex-shrink-0 text-amber-500" />
-                        <span>Address indicates <strong>{activeDetected.matchedName}</strong>, but pin is at Bengaluru default.</span>
+                        <span>
+                          {isAtDefaultCoords
+                            ? <>Address indicates <strong>{activeDetected.matchedName}</strong>{activeDetected.city ? ` (${activeDetected.city})` : ''}, but pin is at Bengaluru default.</>
+                            : <>Address suggests locality <strong>{activeDetected.matchedName}</strong> (approx. {distFromPin} km from current pin). Click map to confirm exact spot or use this suggestion.</>}
+                        </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => handleSyncPinToLocation(activeDetected)}
-                        className="px-3 py-1 rounded-xl bg-amber-500 text-white font-black text-[10px] uppercase tracking-wider hover:bg-amber-600 transition-all cursor-pointer whitespace-nowrap"
+                        className="px-3 py-1.5 rounded-xl bg-amber-500 text-white font-black text-[10px] uppercase tracking-wider hover:bg-amber-600 transition-all cursor-pointer whitespace-nowrap self-start sm:self-auto"
                       >
-                        Update Pin to {activeDetected.matchedName}
+                        {isAtDefaultCoords ? `Center Pin on ${activeDetected.matchedName}` : `Approximate to ${activeDetected.matchedName}`}
                       </button>
                     </div>
                   )}
@@ -1423,6 +1546,24 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                 <h3 className="text-sm font-black text-foreground uppercase tracking-widest">{t('property.section4Media', 'Section 4 — Visual Media Assets')}</h3>
                 <p className="text-xs text-muted-foreground">{t('property.section4Desc', 'Upload property photos, video tours, and set the primary portfolio cover image.')}</p>
               </div>
+
+              {mediaUploadFailed && (
+                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-bold flex items-center justify-between gap-3 animate-in fade-in">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                    <span>Photo upload did not complete. Click Retry to upload selected assets.</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={handleRetryMediaUpload}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500 text-white font-black text-[10px] uppercase tracking-wider hover:bg-amber-600 transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    {loading ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                    <span>Retry</span>
+                  </button>
+                </div>
+              )}
 
               {/* Drag and Drop Zone */}
               <div

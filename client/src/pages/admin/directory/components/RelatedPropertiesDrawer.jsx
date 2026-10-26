@@ -12,13 +12,13 @@ export default function RelatedPropertiesDrawer({ property, isOpen, onClose, onI
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/70 backdrop-blur-sm animate-in fade-in">
-      <div className="w-full max-w-md bg-slate-900 border-l border-slate-800 p-6 space-y-6 h-full overflow-y-auto">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-4">
-          <div>
+      <div className="w-full max-w-md bg-slate-900 border-l border-slate-800 p-4 sm:p-6 space-y-4 sm:space-y-6 h-full overflow-y-auto">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-3 sm:pb-4 gap-2">
+          <div className="min-w-0 flex-1 pr-2">
             <h3 className="text-sm font-bold text-white">Related Properties Investigation</h3>
-            <p className="text-xs text-slate-400">Contextual properties linked to {property.name}</p>
+            <p className="text-xs text-slate-400 break-words">Contextual properties linked to {property.name}</p>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-200">
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-200 shrink-0">
             <X className="w-5 h-5" />
           </button>
         </div>

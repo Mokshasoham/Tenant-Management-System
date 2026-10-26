@@ -1,7 +1,13 @@
 /**
- * Location Coordinates Helper
- * Comprehensive dictionary of Indian states, Union Territories, and major cities with coordinates.
- * Supports case-insensitive lookup, whitespace trimming, alias matching, and address scanning.
+ * Location Coordinates Helper (Client & Shared)
+ * Comprehensive dictionary of Indian states, Union Territories, major cities,
+ * and prominent tech/residential micro-market localities with coordinates.
+ *
+ * Supports case-insensitive lookup, whitespace trimming, alias matching,
+ * address scanning, and approximate suggestion tagging.
+ *
+ * NOTE: Locality coordinates are approximate centroids provided as fallbacks/suggestions.
+ * Verified geocoding results and explicitly user-confirmed map pins must always take priority.
  */
 
 export const DEFAULT_COORDINATES = { lat: 12.9716, lng: 77.5946 }; // Bengaluru default
@@ -124,83 +130,258 @@ export const INDIAN_CITIES_COORDINATES = {
   'Goa': { lat: 15.4909, lng: 73.8278, state: 'Goa' }
 };
 
+/**
+ * Approximate centroids for major tech, commercial, and residential micro-markets.
+ * Used exclusively for approximate fallback suggestions when full geocoding is unavailable.
+ */
+export const INDIAN_LOCALITIES_COORDINATES = {
+  // Hyderabad / Cyberabad micro-markets
+  'Gachibowli': { lat: 17.4401, lng: 78.3489, city: 'Hyderabad', state: 'Telangana' },
+  'Hitec City': { lat: 17.4435, lng: 78.3772, city: 'Hyderabad', state: 'Telangana' },
+  'Hitech City': { lat: 17.4435, lng: 78.3772, city: 'Hyderabad', state: 'Telangana' },
+  'Madhapur': { lat: 17.4483, lng: 78.3915, city: 'Hyderabad', state: 'Telangana' },
+  'Kondapur': { lat: 17.4699, lng: 78.3578, city: 'Hyderabad', state: 'Telangana' },
+  'Kukatpally': { lat: 17.4933, lng: 78.3914, city: 'Hyderabad', state: 'Telangana' },
+  'Financial District': { lat: 17.4156, lng: 78.3427, city: 'Hyderabad', state: 'Telangana' },
+  'Banjara Hills': { lat: 17.4156, lng: 78.4350, city: 'Hyderabad', state: 'Telangana' },
+  'Jubilee Hills': { lat: 17.4319, lng: 78.4073, city: 'Hyderabad', state: 'Telangana' },
+  'Manikonda': { lat: 17.3995, lng: 78.3768, city: 'Hyderabad', state: 'Telangana' },
+  'Miyapur': { lat: 17.4968, lng: 78.3548, city: 'Hyderabad', state: 'Telangana' },
+  'Ameerpet': { lat: 17.4375, lng: 78.4482, city: 'Hyderabad', state: 'Telangana' },
+  'Begumpet': { lat: 17.4447, lng: 78.4664, city: 'Hyderabad', state: 'Telangana' },
+
+  // Bengaluru micro-markets
+  'Whitefield': { lat: 12.9698, lng: 77.7499, city: 'Bengaluru', state: 'Karnataka' },
+  'Koramangala': { lat: 12.9352, lng: 77.6245, city: 'Bengaluru', state: 'Karnataka' },
+  'Indiranagar': { lat: 12.9784, lng: 77.6408, city: 'Bengaluru', state: 'Karnataka' },
+  'HSR Layout': { lat: 12.9121, lng: 77.6446, city: 'Bengaluru', state: 'Karnataka' },
+  'Electronic City': { lat: 12.8452, lng: 77.6602, city: 'Bengaluru', state: 'Karnataka' },
+  'Bellandur': { lat: 12.9304, lng: 77.6784, city: 'Bengaluru', state: 'Karnataka' },
+  'Marathahalli': { lat: 12.9591, lng: 77.6974, city: 'Bengaluru', state: 'Karnataka' },
+  'Hebbal': { lat: 13.0358, lng: 77.5970, city: 'Bengaluru', state: 'Karnataka' },
+  'Yelahanka': { lat: 13.1007, lng: 77.5963, city: 'Bengaluru', state: 'Karnataka' },
+  'Jayanagar': { lat: 12.9308, lng: 77.5838, city: 'Bengaluru', state: 'Karnataka' },
+  'BTM Layout': { lat: 12.9166, lng: 77.6101, city: 'Bengaluru', state: 'Karnataka' },
+  'Sarjapur Road': { lat: 12.9103, lng: 77.6846, city: 'Bengaluru', state: 'Karnataka' },
+  'Banashankari': { lat: 12.9255, lng: 77.5468, city: 'Bengaluru', state: 'Karnataka' },
+
+  // Mumbai / MMR micro-markets
+  'Bandra': { lat: 19.0596, lng: 72.8295, city: 'Mumbai', state: 'Maharashtra' },
+  'Andheri': { lat: 19.1136, lng: 72.8697, city: 'Mumbai', state: 'Maharashtra' },
+  'Powai': { lat: 19.1176, lng: 72.9060, city: 'Mumbai', state: 'Maharashtra' },
+  'Juhu': { lat: 19.1075, lng: 72.8263, city: 'Mumbai', state: 'Maharashtra' },
+  'Colaba': { lat: 18.9067, lng: 72.8147, city: 'Mumbai', state: 'Maharashtra' },
+  'Borivali': { lat: 19.2307, lng: 72.8567, city: 'Mumbai', state: 'Maharashtra' },
+  'BKC': { lat: 19.0657, lng: 72.8687, city: 'Mumbai', state: 'Maharashtra' },
+  'Bandra Kurla Complex': { lat: 19.0657, lng: 72.8687, city: 'Mumbai', state: 'Maharashtra' },
+  'Dadar': { lat: 19.0178, lng: 72.8478, city: 'Mumbai', state: 'Maharashtra' },
+  'Malad': { lat: 19.1874, lng: 72.8484, city: 'Mumbai', state: 'Maharashtra' },
+  'Goregaon': { lat: 19.1663, lng: 72.8526, city: 'Mumbai', state: 'Maharashtra' },
+  'Lower Parel': { lat: 18.9953, lng: 72.8300, city: 'Mumbai', state: 'Maharashtra' },
+
+  // Delhi-NCR micro-markets
+  'Cyber City': { lat: 28.4952, lng: 77.0890, city: 'Gurugram', state: 'Haryana' },
+  'Golf Course Road': { lat: 28.4485, lng: 77.0989, city: 'Gurugram', state: 'Haryana' },
+  'Sohna Road': { lat: 28.4069, lng: 77.0426, city: 'Gurugram', state: 'Haryana' },
+  'DLF Phase 1': { lat: 28.4795, lng: 77.0950, city: 'Gurugram', state: 'Haryana' },
+  'DLF Phase 2': { lat: 28.4870, lng: 77.0850, city: 'Gurugram', state: 'Haryana' },
+  'DLF Phase 5': { lat: 28.4495, lng: 77.0980, city: 'Gurugram', state: 'Haryana' },
+  'Sector 62': { lat: 28.6258, lng: 77.3629, city: 'Noida', state: 'Uttar Pradesh' },
+  'Sector 18': { lat: 28.5708, lng: 77.3260, city: 'Noida', state: 'Uttar Pradesh' },
+  'Connaught Place': { lat: 28.6315, lng: 77.2167, city: 'Delhi', state: 'Delhi' },
+  'Hauz Khas': { lat: 28.5494, lng: 77.2001, city: 'Delhi', state: 'Delhi' },
+  'Dwarka': { lat: 28.5921, lng: 77.0460, city: 'Delhi', state: 'Delhi' },
+  'Saket': { lat: 28.5244, lng: 77.2100, city: 'Delhi', state: 'Delhi' },
+  'Vasant Kunj': { lat: 28.5293, lng: 77.1537, city: 'Delhi', state: 'Delhi' },
+
+  // Chennai micro-markets
+  'OMR': { lat: 12.9150, lng: 80.2285, city: 'Chennai', state: 'Tamil Nadu' },
+  'T Nagar': { lat: 13.0418, lng: 80.2341, city: 'Chennai', state: 'Tamil Nadu' },
+  'Velachery': { lat: 12.9815, lng: 80.2180, city: 'Chennai', state: 'Tamil Nadu' },
+  'Adyar': { lat: 13.0012, lng: 80.2565, city: 'Chennai', state: 'Tamil Nadu' },
+  'Anna Nagar': { lat: 13.0850, lng: 80.2101, city: 'Chennai', state: 'Tamil Nadu' },
+  'Guindy': { lat: 13.0067, lng: 80.2025, city: 'Chennai', state: 'Tamil Nadu' },
+  'Thoraipakkam': { lat: 12.9416, lng: 80.2362, city: 'Chennai', state: 'Tamil Nadu' },
+  'Sholinganallur': { lat: 12.9010, lng: 80.2279, city: 'Chennai', state: 'Tamil Nadu' },
+
+  // Pune micro-markets
+  'Hinjawadi': { lat: 18.5913, lng: 73.7389, city: 'Pune', state: 'Maharashtra' },
+  'Hinjewadi': { lat: 18.5913, lng: 73.7389, city: 'Pune', state: 'Maharashtra' },
+  'Kothrud': { lat: 18.5074, lng: 73.8077, city: 'Pune', state: 'Maharashtra' },
+  'Viman Nagar': { lat: 18.5679, lng: 73.9143, city: 'Pune', state: 'Maharashtra' },
+  'Wakad': { lat: 18.5987, lng: 73.7663, city: 'Pune', state: 'Maharashtra' },
+  'Baner': { lat: 18.5590, lng: 73.7868, city: 'Pune', state: 'Maharashtra' },
+  'Kharadi': { lat: 18.5516, lng: 73.9349, city: 'Pune', state: 'Maharashtra' },
+  'Hadapsar': { lat: 18.5089, lng: 73.9259, city: 'Pune', state: 'Maharashtra' },
+  'Aundh': { lat: 18.5626, lng: 73.8087, city: 'Pune', state: 'Maharashtra' },
+  'Magarpatta': { lat: 18.5147, lng: 73.9288, city: 'Pune', state: 'Maharashtra' },
+
+  // Kolkata micro-markets
+  'Salt Lake': { lat: 22.5867, lng: 88.4178, city: 'Kolkata', state: 'West Bengal' },
+  'New Town': { lat: 22.5850, lng: 88.4650, city: 'Kolkata', state: 'West Bengal' },
+  'Park Street': { lat: 22.5510, lng: 88.3524, city: 'Kolkata', state: 'West Bengal' },
+  'Ballygunge': { lat: 22.5280, lng: 88.3655, city: 'Kolkata', state: 'West Bengal' },
+  'Rajarhat': { lat: 22.6167, lng: 88.5167, city: 'Kolkata', state: 'West Bengal' }
+};
+
 export const COMBINED_COORDS_MAP = {
   ...INDIAN_STATES_COORDINATES,
-  ...INDIAN_CITIES_COORDINATES
+  ...INDIAN_CITIES_COORDINATES,
+  ...INDIAN_LOCALITIES_COORDINATES
 };
 
 /**
- * Resolves coordinates from an input string (city, state, or full address).
- * Performs exact normalized lookup first, followed by word-boundary scanning across major cities & states.
+ * Calculates straight-line geographic distance between two points in kilometers (Haversine formula).
+ */
+export function haversineDistanceKm(lat1, lon1, lat2, lon2) {
+  const nLat1 = Number(lat1);
+  const nLon1 = Number(lon1);
+  const nLat2 = Number(lat2);
+  const nLon2 = Number(lon2);
+  if (isNaN(nLat1) || isNaN(nLon1) || isNaN(nLat2) || isNaN(nLon2)) return null;
+
+  const toRad = x => (x * Math.PI) / 180;
+  const R = 6371; // Earth radius in km
+  const dLat = toRad(nLat2 - nLat1);
+  const dLon = toRad(nLon2 - nLon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(nLat1)) * Math.cos(toRad(nLat2)) *
+    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return parseFloat((R * c).toFixed(2));
+}
+
+/**
+ * Resolves coordinates from an input string (locality, city, state, or full address).
+ *
+ * Matching Priority Order:
+ * 1. Direct exact matches against localities, cities, or states.
+ * 2. Scanned string match for specific tech/residential localities (e.g. "Gachibowli", "Whitefield", "Bandra").
+ *    Returns approximate locality suggestion with `isApproximate: true`.
+ * 3. Scanned string match for major cities (e.g. "Hyderabad", "Bengaluru").
+ *    Returns approximate city centroid with `isApproximate: true`.
+ * 4. Scanned string match for states.
+ *
+ * IMPORTANT: Results returned from this dictionary are approximate suggestions.
+ * They should never supersede genuine geocoded addresses or user-confirmed map pins.
  */
 export function resolveCoordinatesFromInput(input) {
   if (!input || typeof input !== 'string') return null;
   const trimmed = input.trim();
   if (!trimmed) return null;
 
-  // 1. Direct case-insensitive match against cities
-  const cityKey = Object.keys(INDIAN_CITIES_COORDINATES).find(
-    k => k.toLowerCase() === trimmed.toLowerCase()
-  );
-  if (cityKey) {
-    const data = INDIAN_CITIES_COORDINATES[cityKey];
-    return {
-      lat: data.lat,
-      lng: data.lng,
-      matchedName: cityKey,
-      state: data.state || '',
-      type: 'city',
-      confidence: 'exact'
-    };
-  }
-
-  // 2. Direct case-insensitive match against states
-  const stateKey = Object.keys(INDIAN_STATES_COORDINATES).find(
-    k => k.toLowerCase() === trimmed.toLowerCase()
-  );
-  if (stateKey) {
-    const data = INDIAN_STATES_COORDINATES[stateKey];
-    return {
-      lat: data.lat,
-      lng: data.lng,
-      matchedName: stateKey,
-      state: stateKey,
-      type: 'state',
-      confidence: 'exact'
-    };
-  }
-
-  // 3. Scan string for city names (e.g., "Kukatpally, Hyderabad", "Plot 42, Hitech City, Hyderabad, 500081")
-  const sortedCityKeys = Object.keys(INDIAN_CITIES_COORDINATES).sort((a, b) => b.length - a.length);
   const lowerInput = trimmed.toLowerCase();
 
+  // 1. Direct exact match against localities
+  const exactLocalityKey = Object.keys(INDIAN_LOCALITIES_COORDINATES).find(
+    k => k.toLowerCase() === lowerInput
+  );
+  if (exactLocalityKey) {
+    const data = INDIAN_LOCALITIES_COORDINATES[exactLocalityKey];
+    return {
+      lat: data.lat,
+      lng: data.lng,
+      matchedName: exactLocalityKey,
+      city: data.city,
+      state: data.state || '',
+      type: 'locality',
+      isApproximate: true,
+      confidence: 'approximate_suggestion'
+    };
+  }
+
+  // 2. Direct exact match against cities
+  const exactCityKey = Object.keys(INDIAN_CITIES_COORDINATES).find(
+    k => k.toLowerCase() === lowerInput
+  );
+  if (exactCityKey) {
+    const data = INDIAN_CITIES_COORDINATES[exactCityKey];
+    return {
+      lat: data.lat,
+      lng: data.lng,
+      matchedName: exactCityKey,
+      city: exactCityKey,
+      state: data.state || '',
+      type: 'city',
+      isApproximate: true,
+      confidence: 'exact'
+    };
+  }
+
+  // 3. Direct exact match against states
+  const exactStateKey = Object.keys(INDIAN_STATES_COORDINATES).find(
+    k => k.toLowerCase() === lowerInput
+  );
+  if (exactStateKey) {
+    const data = INDIAN_STATES_COORDINATES[exactStateKey];
+    return {
+      lat: data.lat,
+      lng: data.lng,
+      matchedName: exactStateKey,
+      city: '',
+      state: exactStateKey,
+      type: 'state',
+      isApproximate: true,
+      confidence: 'exact'
+    };
+  }
+
+  // 4. Scan string for specific localities (sort longest first to match e.g. "Financial District" before "District")
+  const sortedLocalityKeys = Object.keys(INDIAN_LOCALITIES_COORDINATES).sort((a, b) => b.length - a.length);
+  for (const locKey of sortedLocalityKeys) {
+    const escaped = locKey.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(^|[\\s,;./-])${escaped}([\\s,;./-]|$)`, 'i');
+    if (regex.test(lowerInput)) {
+      const data = INDIAN_LOCALITIES_COORDINATES[locKey];
+      return {
+        lat: data.lat,
+        lng: data.lng,
+        matchedName: locKey,
+        city: data.city,
+        state: data.state || '',
+        type: 'locality',
+        isApproximate: true,
+        confidence: 'approximate_suggestion'
+      };
+    }
+  }
+
+  // 5. Scan string for city names (e.g. "Hyderabad", "Bengaluru", "Mumbai")
+  const sortedCityKeys = Object.keys(INDIAN_CITIES_COORDINATES).sort((a, b) => b.length - a.length);
   for (const cKey of sortedCityKeys) {
-    const regex = new RegExp(`(^|[\\s,;./-])${cKey.toLowerCase()}([\\s,;./-]|$)`, 'i');
+    const escaped = cKey.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(^|[\\s,;./-])${escaped}([\\s,;./-]|$)`, 'i');
     if (regex.test(lowerInput)) {
       const data = INDIAN_CITIES_COORDINATES[cKey];
       return {
         lat: data.lat,
         lng: data.lng,
         matchedName: cKey,
+        city: cKey,
         state: data.state || '',
         type: 'city',
+        isApproximate: true,
         confidence: 'scanned'
       };
     }
   }
 
-  // 4. Scan string for state names
+  // 6. Scan string for state names
   const sortedStateKeys = Object.keys(INDIAN_STATES_COORDINATES).sort((a, b) => b.length - a.length);
   for (const sKey of sortedStateKeys) {
-    const regex = new RegExp(`(^|[\\s,;./-])${sKey.toLowerCase()}([\\s,;./-]|$)`, 'i');
+    const escaped = sKey.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(^|[\\s,;./-])${escaped}([\\s,;./-]|$)`, 'i');
     if (regex.test(lowerInput)) {
       const data = INDIAN_STATES_COORDINATES[sKey];
       return {
         lat: data.lat,
         lng: data.lng,
         matchedName: sKey,
+        city: '',
         state: sKey,
         type: 'state',
+        isApproximate: true,
         confidence: 'scanned'
       };
     }

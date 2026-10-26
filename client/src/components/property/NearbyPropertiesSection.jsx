@@ -108,7 +108,7 @@ function MiniNearbyMap({ target, properties, onSelectProperty }) {
                     marker.bindPopup(`
                         <div style="font-family: system-ui, -apple-system, sans-serif; width: 170px; padding: 2px;">
                             <div style="height: 80px; border-radius: 8px; overflow: hidden; margin-bottom: 6px; background: #f1f5f9;">
-                                <img src="${coverImg}" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.src='${DEFAULT_PLACEHOLDER_SVG}'" />
+                                <img src="${coverImg}" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.onerror=null;this.src='${DEFAULT_PLACEHOLDER_SVG}'" />
                             </div>
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
                                 ${distBadge}
