@@ -51,7 +51,7 @@ const ALLOWED_MIME_TYPES = {
     'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
   ],
   [FILE_CATEGORIES.KYC]: ['image/jpeg', 'image/png', 'application/pdf'],
-  [FILE_CATEGORIES.PROPERTIES]: ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm', 'video/quicktime', 'video/x-msvideo'],
+  [FILE_CATEGORIES.PROPERTIES]: ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm', 'video/quicktime', 'video/x-msvideo', 'video/avi'],
   [FILE_CATEGORIES.LEASES]: ['application/pdf'],
   [FILE_CATEGORIES.INVOICES]: ['application/pdf'],
   [FILE_CATEGORIES.REVIEWS]: ['image/jpeg', 'image/png'],
@@ -69,9 +69,22 @@ const MAX_FILE_SIZE = {
 };
 
 /**
- * Validates and uploads a file buffer to centralized AWS S3 or Local DB Fallback.
+ * Computes SHA-256 hash incrementally via read stream without buffering large files in RAM.
+ */
+export const computeFileSha256 = (filePath) => {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', (err) => reject(err));
+  });
+};
+
+/**
+ * Validates and uploads a file buffer or staged disk file to centralized AWS S3 or Local DB Fallback.
  * Creates a FileMetadata entry in MongoDB.
- * Supports both object payload { buffer, filename, ... } and positional parameters.
+ * Supports both object payload { buffer, filePath, filename, ... } and positional parameters.
  */
 export const uploadFileBuffer = async (
   optionsOrBuffer = {},
@@ -82,7 +95,7 @@ export const uploadFileBuffer = async (
   relatedEntityIdParam = null,
   relatedModelNameParam = null
 ) => {
-  let buffer, filename, mimeType, category, uploaderId, relatedEntityId, relatedModelName;
+  let buffer, filePath, filename, mimeType, category, uploaderId, relatedEntityId, relatedModelName;
 
   if (Buffer.isBuffer(optionsOrBuffer)) {
     buffer = optionsOrBuffer;
@@ -94,6 +107,7 @@ export const uploadFileBuffer = async (
     relatedModelName = relatedModelNameParam || null;
   } else {
     buffer = optionsOrBuffer?.buffer;
+    filePath = optionsOrBuffer?.filePath;
     filename = typeof optionsOrBuffer?.filename === 'string' ? optionsOrBuffer.filename : 'uploaded-file.bin';
     mimeType = typeof optionsOrBuffer?.mimeType === 'string' ? optionsOrBuffer.mimeType : 'application/octet-stream';
     category = typeof optionsOrBuffer?.category === 'string' ? optionsOrBuffer.category : 'chat';
@@ -102,12 +116,32 @@ export const uploadFileBuffer = async (
     relatedModelName = optionsOrBuffer?.relatedModelName || null;
   }
 
-  if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
-    throw new AppError('File content buffer is required', 400);
+  if (!filePath && (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0)) {
+    throw new AppError('File content buffer or filePath is required', 400);
+  }
+
+  let fileSize = 0;
+  if (filePath) {
+    if (typeof filePath !== 'string' || !fs.existsSync(filePath)) {
+      throw new AppError('Specified filePath does not exist or is invalid', 400);
+    }
+    const stat = await fs.promises.stat(filePath);
+    if (!stat.isFile()) {
+      throw new AppError('Specified filePath is not a regular file', 400);
+    }
+    fileSize = stat.size;
+  } else {
+    fileSize = buffer.length;
   }
 
   // 1. Validation & Deduplication Check
-  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  let sha256;
+  if (filePath) {
+    sha256 = await computeFileSha256(filePath);
+  } else {
+    sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  }
+
   const s3Bucket = process.env.AWS_S3_BUCKET_NAME || process.env.S3_BUCKET_NAME;
   const isS3Configured = Boolean(s3Client && s3Bucket);
 
@@ -125,6 +159,8 @@ export const uploadFileBuffer = async (
 
       if (storageExists || isS3Configured) {
         logger.info(`[FileService Deduplication] Identical file found for uploader ${uploaderId} (SHA256: ${sha256}). Reusing existing file URL.`);
+        existingMetadata._isDeduplicated = true;
+        if (existingMetadata._doc) existingMetadata._doc._isDeduplicated = true;
         return existingMetadata;
       } else {
         logger.warn(`[FileService Deduplication] Found stale FileMetadata ${existingMetadata._id} without storage content. Removing stale metadata.`);
@@ -140,7 +176,7 @@ export const uploadFileBuffer = async (
     throw new AppError(`Mime type "${mimeType}" is not supported for ${category} uploads.`, 400);
   }
 
-  if (buffer.length > maxSize) {
+  if (fileSize > maxSize) {
     throw new AppError(`File size exceeds the limit of ${maxSize / (1024 * 1024)}MB for ${category}.`, 400);
   }
 
@@ -167,11 +203,13 @@ export const uploadFileBuffer = async (
       }, timeoutMs);
     });
 
+    const s3Body = filePath ? fs.createReadStream(filePath) : buffer;
     const params = {
       Bucket: s3Bucket,
       Key: key,
-      Body: buffer,
+      Body: s3Body,
       ContentType: mimeType,
+      ContentLength: fileSize,
     };
 
     try {
@@ -205,7 +243,11 @@ export const uploadFileBuffer = async (
         fs.mkdirSync(targetDir, { recursive: true });
       }
 
-      await fs.promises.writeFile(localFilePath, buffer);
+      if (filePath) {
+        await fs.promises.copyFile(filePath, localFilePath);
+      } else {
+        await fs.promises.writeFile(localFilePath, buffer);
+      }
       url = `/api/files/download/pending`;
     } catch (err) {
       logger.error('[FileService Local Fallback Error] Failed to persist file to disk:', err);
@@ -219,7 +261,7 @@ export const uploadFileBuffer = async (
     const fileRecord = await FileMetadata.create({
       filename,
       mimeType,
-      size: buffer.length,
+      size: fileSize,
       url,
       key,
       sha256,
@@ -233,6 +275,9 @@ export const uploadFileBuffer = async (
       fileRecord.url = `/api/files/download/${fileRecord._id}`;
       await fileRecord.save();
     }
+
+    fileRecord._isDeduplicated = false;
+    if (fileRecord._doc) fileRecord._doc._isDeduplicated = false;
 
     return fileRecord;
   } catch (dbErr) {

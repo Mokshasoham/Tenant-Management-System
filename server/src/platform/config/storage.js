@@ -1,4 +1,5 @@
 import path from 'path';
+import os from 'os';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -12,6 +13,7 @@ const hasS3Config = Boolean(
 
 export default {
   localPath: path.join(__dirname, '..', '..', '..', 'uploads'),
+  tempPath: path.resolve(process.env.STORAGE_TEMP_PATH || path.join(os.tmpdir(), 'tms-property-uploads')),
   s3: {
     bucketName: process.env.AWS_S3_BUCKET_NAME || process.env.S3_BUCKET_NAME,
     region: process.env.AWS_REGION || 'us-east-1',

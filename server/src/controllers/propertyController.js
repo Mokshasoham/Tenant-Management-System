@@ -8,7 +8,10 @@ import { AppError, asyncHandler } from '../utils/errorHandling.js';
 import logger from '../utils/logger.js';
 import sharp from 'sharp';
 import crypto from 'crypto';
-import { uploadFileBuffer } from '../services/fileService.js';
+import fs from 'fs';
+import path from 'path';
+import { uploadFileBuffer, deleteFileFromStorage } from '../services/fileService.js';
+import { cleanupRequestTempDir } from '../middleware/uploadMiddleware.js';
 import { isSlotExpired } from '../utils/visitTimeHelper.js';
 
 export const validateAndReconcileNegotiation = (negotiation, rentAmount) => {
@@ -719,6 +722,26 @@ export const getPropertyStats = asyncHandler(async (req, res) => {
   });
 });
 
+const MAX_IMAGE_PIXELS = 40 * 1000 * 1000; // 40 Megapixels (~8000x5000), bounds uncompressed RGBA decoding memory to ~160MB
+
+const VIDEO_EXT_MAP = {
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+  'video/x-msvideo': 'avi',
+  'video/avi': 'avi'
+};
+
+const computeFileSha256 = (filePath) => {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', (err) => reject(err));
+  });
+};
+
 export const uploadPropertyMedia = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const userId = getAuthenticatedUserId(req);
@@ -745,84 +768,213 @@ export const uploadPropertyMedia = asyncHandler(async (req, res) => {
     throw new AppError('No files uploaded', 400);
   }
 
-  const mediaUrls = await Promise.all(
-    req.files.map(async (file) => {
-      let processedBuffer = file.buffer;
-      let mimeType = file.mimetype;
-      let isVideo = file.mimetype?.startsWith('video/');
+  const reqTempFiles = [];
+  const newlyCreatedFiles = [];
+  const mediaUrls = [];
 
-      if (!isVideo) {
-        processedBuffer = await sharp(file.buffer)
-          .resize({ width: 1920, withoutEnlargement: true })
-          .webp({ quality: 80 })
-          .toBuffer();
-        mimeType = 'image/webp';
+  try {
+    // Process files sequentially to maintain bounded, deterministic memory usage
+    for (let i = 0; i < req.files.length; i++) {
+      const file = req.files[i];
+      if (file.path) {
+        reqTempFiles.push(file.path);
       }
 
-      // Compute sha256 to enable deterministic storage deduplication
-      const sha256 = crypto.createHash('sha256').update(processedBuffer).digest('hex');
-      const ext = isVideo ? (file.originalname ? file.originalname.split('.').pop() : 'mp4') : 'webp';
-      const filename = `property-${id}-${sha256.substring(0, 16)}.${ext}`;
+      let mimeType = file.mimetype || 'application/octet-stream';
+      const isVideo = mimeType.startsWith('video/');
+      let ext;
+      let sha256;
+      let uploadResult;
 
-      const uploadResult = await uploadFileBuffer({
-        buffer: processedBuffer,
-        filename,
-        mimeType,
-        category: 'properties',
-        uploaderId: userId,
-        relatedEntityId: property._id,
-        relatedModelName: 'Property'
-      });
+      if (!isVideo) {
+        mimeType = 'image/webp';
+        ext = 'webp';
 
-      return {
+        if (file.path) {
+          // Sharp disk-to-disk conversion: transform without buffering full bitmap in memory
+          const convertedDir = req.uploadTempDir || path.dirname(file.path);
+          const transformedPath = path.join(convertedDir, `transformed-${Date.now()}-${i}-${crypto.randomBytes(8).toString('hex')}.webp`);
+          reqTempFiles.push(transformedPath);
+
+          try {
+            await sharp(file.path, { limitInputPixels: MAX_IMAGE_PIXELS })
+              .resize({ width: 1920, withoutEnlargement: true })
+              .webp({ quality: 80 })
+              .toFile(transformedPath);
+          } catch (sharpErr) {
+            if (sharpErr.message && (sharpErr.message.includes('pixel limit') || sharpErr.message.includes('Input image exceeds pixel limit'))) {
+              throw new AppError('Image dimensions exceed maximum supported resolution (40 Megapixels)', 400);
+            }
+            throw new AppError(`Image processing failed: ${sharpErr.message}`, 400);
+          }
+
+          sha256 = await computeFileSha256(transformedPath);
+          const filename = `property-${id}-${sha256.substring(0, 16)}.${ext}`;
+
+          uploadResult = await uploadFileBuffer({
+            filePath: transformedPath,
+            filename,
+            mimeType,
+            category: 'properties',
+            uploaderId: userId,
+            relatedEntityId: property._id,
+            relatedModelName: 'Property'
+          });
+
+          if (uploadResult && !uploadResult._isDeduplicated) {
+            newlyCreatedFiles.push({ key: uploadResult.key, fileId: uploadResult._id });
+          }
+        } else if (file.buffer) {
+          // Fallback compatibility for unit-test fixtures providing in-memory buffers
+          let processedBuffer;
+          try {
+            processedBuffer = await sharp(file.buffer, { limitInputPixels: MAX_IMAGE_PIXELS })
+              .resize({ width: 1920, withoutEnlargement: true })
+              .webp({ quality: 80 })
+              .toBuffer();
+          } catch (sharpErr) {
+            if (sharpErr.message && (sharpErr.message.includes('pixel limit') || sharpErr.message.includes('Input image exceeds pixel limit'))) {
+              throw new AppError('Image dimensions exceed maximum supported resolution (40 Megapixels)', 400);
+            }
+            throw new AppError(`Image processing failed: ${sharpErr.message}`, 400);
+          }
+
+          sha256 = crypto.createHash('sha256').update(processedBuffer).digest('hex');
+          const filename = `property-${id}-${sha256.substring(0, 16)}.${ext}`;
+
+          uploadResult = await uploadFileBuffer({
+            buffer: processedBuffer,
+            filename,
+            mimeType,
+            category: 'properties',
+            uploaderId: userId,
+            relatedEntityId: property._id,
+            relatedModelName: 'Property'
+          });
+
+          if (uploadResult && !uploadResult._isDeduplicated) {
+            newlyCreatedFiles.push({ key: uploadResult.key, fileId: uploadResult._id });
+          }
+        } else {
+          throw new AppError('Invalid file: neither file path nor buffer is present', 400);
+        }
+      } else {
+        // Video file: stream hash and stream upload; never load full video into a Buffer
+        const rawExt = file.originalname && file.originalname.includes('.')
+          ? file.originalname.split('.').pop().toLowerCase()
+          : '';
+        ext = VIDEO_EXT_MAP[mimeType] || (/^[a-z0-9]+$/i.test(rawExt) ? rawExt : 'mp4');
+
+        if (file.path) {
+          sha256 = await computeFileSha256(file.path);
+          const filename = `property-${id}-${sha256.substring(0, 16)}.${ext}`;
+
+          uploadResult = await uploadFileBuffer({
+            filePath: file.path,
+            filename,
+            mimeType,
+            category: 'properties',
+            uploaderId: userId,
+            relatedEntityId: property._id,
+            relatedModelName: 'Property'
+          });
+
+          if (uploadResult && !uploadResult._isDeduplicated) {
+            newlyCreatedFiles.push({ key: uploadResult.key, fileId: uploadResult._id });
+          }
+        } else if (file.buffer) {
+          sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
+          const filename = `property-${id}-${sha256.substring(0, 16)}.${ext}`;
+
+          uploadResult = await uploadFileBuffer({
+            buffer: file.buffer,
+            filename,
+            mimeType,
+            category: 'properties',
+            uploaderId: userId,
+            relatedEntityId: property._id,
+            relatedModelName: 'Property'
+          });
+
+          if (uploadResult && !uploadResult._isDeduplicated) {
+            newlyCreatedFiles.push({ key: uploadResult.key, fileId: uploadResult._id });
+          }
+        } else {
+          throw new AppError('Invalid file: neither file path nor buffer is present', 400);
+        }
+      }
+
+      mediaUrls.push({
         fileId: uploadResult._id,
         url: uploadResult.url,
         mediaType: isVideo ? 'video' : 'image',
         key: uploadResult.key
-      };
-    })
-  );
-
-  // Robust deduplication against existing media on the property
-  const existingMedia = property.media || [];
-  const seenIdentifiers = new Set();
-  existingMedia.forEach((m) => {
-    if (m.key) seenIdentifiers.add(m.key);
-    if (m.fileId) seenIdentifiers.add(m.fileId.toString());
-    if (m.url) seenIdentifiers.add(m.url);
-  });
-
-  const uniqueNewMedia = [];
-  for (const item of mediaUrls) {
-    const hasKey = item.key && seenIdentifiers.has(item.key);
-    const hasFileId = item.fileId && seenIdentifiers.has(item.fileId.toString());
-    const hasUrl = item.url && seenIdentifiers.has(item.url);
-
-    if (!hasKey && !hasFileId && !hasUrl) {
-      uniqueNewMedia.push(item);
-      if (item.key) seenIdentifiers.add(item.key);
-      if (item.fileId) seenIdentifiers.add(item.fileId.toString());
-      if (item.url) seenIdentifiers.add(item.url);
+      });
     }
+
+    // Robust deduplication against existing media on the property
+    const existingMedia = property.media || [];
+    const seenIdentifiers = new Set();
+    existingMedia.forEach((m) => {
+      if (m.key) seenIdentifiers.add(m.key);
+      if (m.fileId) seenIdentifiers.add(m.fileId.toString());
+      if (m.url) seenIdentifiers.add(m.url);
+    });
+
+    const uniqueNewMedia = [];
+    for (const item of mediaUrls) {
+      const hasKey = item.key && seenIdentifiers.has(item.key);
+      const hasFileId = item.fileId && seenIdentifiers.has(item.fileId.toString());
+      const hasUrl = item.url && seenIdentifiers.has(item.url);
+
+      if (!hasKey && !hasFileId && !hasUrl) {
+        uniqueNewMedia.push(item);
+        if (item.key) seenIdentifiers.add(item.key);
+        if (item.fileId) seenIdentifiers.add(item.fileId.toString());
+        if (item.url) seenIdentifiers.add(item.url);
+      }
+    }
+
+    property.media = [...existingMedia, ...uniqueNewMedia];
+
+    // Synchronize legacy images and videos arrays (deduplicated)
+    const imageUrls = property.media.filter(m => m.mediaType === 'image').map(m => m.url);
+    const videoUrls = property.media.filter(m => m.mediaType === 'video').map(m => m.url);
+    property.images = Array.from(new Set(imageUrls.filter(Boolean)));
+    property.videos = Array.from(new Set(videoUrls.filter(Boolean)));
+
+    await property.save();
+
+    logger.info(`Property media uploaded for: ${property.name}`);
+
+    res.status(200).json({
+      success: true,
+      message: 'Media uploaded successfully',
+      data: resolvePropertyUrls(property, req).media,
+    });
+  } catch (err) {
+    // Failure rollback: remove only storage objects created exclusively by this request
+    for (const item of newlyCreatedFiles) {
+      try {
+        if (item.key) {
+          await deleteFileFromStorage(item.key);
+        }
+      } catch (rollbackErr) {
+        logger.error(`[uploadPropertyMedia Rollback] Failed to clean up file ${item.key}: ${rollbackErr.message}`);
+      }
+    }
+    throw err;
+  } finally {
+    // Guaranteed cleanup: remove any temporary files and the per-request staging directory
+    for (const tempPath of reqTempFiles) {
+      try {
+        if (fs.existsSync(tempPath)) {
+          await fs.promises.unlink(tempPath);
+        }
+      } catch (_) {}
+    }
+    await cleanupRequestTempDir(req);
   }
-
-  property.media = [...existingMedia, ...uniqueNewMedia];
-
-  // Synchronize legacy images and videos arrays (deduplicated)
-  const imageUrls = property.media.filter(m => m.mediaType === 'image').map(m => m.url);
-  const videoUrls = property.media.filter(m => m.mediaType === 'video').map(m => m.url);
-  property.images = Array.from(new Set(imageUrls.filter(Boolean)));
-  property.videos = Array.from(new Set(videoUrls.filter(Boolean)));
-
-  await property.save();
-
-  logger.info(`Property media uploaded for: ${property.name}`);
-
-  res.status(200).json({
-    success: true,
-    message: 'Media uploaded successfully',
-    data: resolvePropertyUrls(property, req).media,
-  });
 });
 
 // ══════════════════════════════════════════════════════════════════════════════

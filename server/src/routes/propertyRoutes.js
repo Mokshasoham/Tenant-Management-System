@@ -3,7 +3,7 @@ import * as propertyController from '../controllers/propertyController.js';
 import * as nearbyController from '../controllers/nearbyPlacesController.js';
 import { authenticate, optionalAuthenticate, managerOrAdmin } from '../middleware/auth.js';
 import { validationMiddleware, validatePropertyCreation } from '../middleware/validation.js';
-import { uploadMemory } from '../middleware/uploadMiddleware.js';
+import { uploadPropertyMediaMiddleware } from '../middleware/uploadMiddleware.js';
 
 const router = express.Router();
 
@@ -36,7 +36,7 @@ router.delete('/:id/save', propertyController.saveProperty);
 
 // Manager/Admin only
 router.post('/', managerOrAdmin, validatePropertyCreation, validationMiddleware, propertyController.createProperty);
-router.post('/:id/media', managerOrAdmin, uploadMemory.array('media', 15), propertyController.uploadPropertyMedia);
+router.post('/:id/media', managerOrAdmin, uploadPropertyMediaMiddleware, propertyController.uploadPropertyMedia);
 router.put('/:id', managerOrAdmin, propertyController.updateProperty);
 router.delete('/:id', managerOrAdmin, propertyController.deleteProperty);
 router.post('/:id/status', managerOrAdmin, propertyController.changePropertyStatus);
