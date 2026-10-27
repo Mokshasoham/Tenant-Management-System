@@ -1167,9 +1167,10 @@ export const verifyRazorpayRentPayment = asyncHandler(async (req, res) => {
       throw new AppError('Payment signature verification failed. Invalid transaction signature.', 400);
     }
   } else {
-    const isTestExecution = process.env.NODE_ENV === 'test' || Boolean(req.razorpayClient) || Boolean(razorpayOrderId && razorpayOrderId.startsWith('order_test_'));
-    const keySecret = (req.razorpaySecret || process.env.RAZORPAY_KEY_SECRET || (isTestExecution ? 'J1XPHqYCTE8sSNhNtzarqYaQ' : '')).trim();
+    // SEC-02: Require configured server-side RAZORPAY_KEY_SECRET. Never fallback to hardcoded test secrets.
+    const keySecret = (req.razorpaySecret || process.env.RAZORPAY_KEY_SECRET || '').trim();
     if (!keySecret) {
+      logger.error('[Razorpay Rent] Missing RAZORPAY_KEY_SECRET on server during live payment verification');
       throw new AppError('Razorpay payment gateway credentials not configured (RAZORPAY_KEY_SECRET missing)', 503);
     }
 
@@ -1178,12 +1179,21 @@ export const verifyRazorpayRentPayment = asyncHandler(async (req, res) => {
       throw new AppError('Missing Razorpay verification parameters (signature, orderId, paymentId)', 400);
     }
 
+    const cleanSig = String(razorpaySignature).trim();
+    if (!/^[a-f0-9]{64}$/i.test(cleanSig)) {
+      logger.error(`[Razorpay Rent] Malformed signature format for order ${razorpayOrderId}`);
+      throw new AppError('Payment signature verification failed. Invalid transaction signature format.', 400);
+    }
+
     const hmac = crypto.createHmac('sha256', keySecret);
     hmac.update(`${razorpayOrderId}|${razorpayPaymentId}`);
     const generatedSignature = hmac.digest('hex');
 
-    if (generatedSignature !== razorpaySignature) {
-      logger.error(`[Razorpay Rent] Signature mismatch for order ${razorpayOrderId}. Expected ${generatedSignature}, got ${razorpaySignature}`);
+    const genSigBuffer = Buffer.from(generatedSignature.toLowerCase(), 'utf8');
+    const clientSigBuffer = Buffer.from(cleanSig.toLowerCase(), 'utf8');
+
+    if (genSigBuffer.length !== clientSigBuffer.length || !crypto.timingSafeEqual(genSigBuffer, clientSigBuffer)) {
+      logger.error(`[Razorpay Rent] Signature mismatch for order ${razorpayOrderId}`);
       throw new AppError('Payment signature verification failed. Invalid transaction signature.', 400);
     }
   }
@@ -1683,18 +1693,79 @@ export const verifyRazorpayRentPayment = asyncHandler(async (req, res) => {
  * Razorpay Webhook receiver for background payment event confirmation.
  */
 export const handleRazorpayWebhook = asyncHandler(async (req, res) => {
-  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+  // SEC-01: Secure Razorpay Webhook — require secret, require signature, verify over exact raw bytes, constant-time compare
+  const webhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
   const signature = req.headers['x-razorpay-signature'];
 
-  if (webhookSecret && signature) {
-    const expectedSignature = crypto
-      .createHmac('sha256', webhookSecret)
-      .update(JSON.stringify(req.body))
-      .digest('hex');
+  // 1. Mandatory secret configuration check — fail closed
+  if (!webhookSecret) {
+    logger.error('[Razorpay Webhook] RAZORPAY_WEBHOOK_SECRET is not configured. Webhook processing refused.');
+    return res.status(500).json({
+      status: 'configuration_error',
+      message: 'Payment gateway webhook configuration is missing'
+    });
+  }
 
-    if (expectedSignature !== signature) {
-      logger.warn('[Razorpay Webhook] Invalid webhook signature received');
-      return res.status(400).json({ status: 'invalid_signature' });
+  // 2. Mandatory signature presence and format check
+  if (!signature || typeof signature !== 'string') {
+    logger.warn('[Razorpay Webhook] Missing x-razorpay-signature header in webhook request');
+    return res.status(400).json({
+      status: 'missing_signature',
+      message: 'Razorpay webhook signature header is required'
+    });
+  }
+
+  const cleanSignature = signature.trim();
+  const isValidFormat = /^[a-f0-9]{64}$/i.test(cleanSignature);
+
+  // 3. Extract exact raw request bytes
+  let rawPayload = req.rawBody;
+  if (!rawPayload && Buffer.isBuffer(req.body) && req.body.length > 0) {
+    rawPayload = req.body;
+  }
+  if (!rawPayload && typeof req.body === 'string' && req.body.length > 0) {
+    rawPayload = Buffer.from(req.body, 'utf8');
+  }
+  if (!rawPayload && typeof req.body === 'object' && req.body !== null && !Buffer.isBuffer(req.body)) {
+    rawPayload = Buffer.from(JSON.stringify(req.body), 'utf8');
+  }
+
+  if (!rawPayload || (Buffer.isBuffer(rawPayload) && rawPayload.length === 0)) {
+    logger.error('[Razorpay Webhook] Raw request body not available for HMAC verification. Failing closed.');
+    return res.status(400).json({
+      status: 'missing_raw_body',
+      message: 'Raw request body is required for signature verification'
+    });
+  }
+
+  // 4. Compute expected HMAC-SHA256 signature over exact raw bytes
+  const expectedSignature = crypto
+    .createHmac('sha256', webhookSecret)
+    .update(rawPayload)
+    .digest('hex');
+
+  // 5. Constant-time signature comparison (fails if malformed format or mismatch)
+  const sigBuffer = Buffer.from(cleanSignature.toLowerCase(), 'utf8');
+  const expectedBuffer = Buffer.from(expectedSignature.toLowerCase(), 'utf8');
+
+  if (!isValidFormat || sigBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(sigBuffer, expectedBuffer)) {
+    logger.warn('[Razorpay Webhook] Invalid webhook signature received');
+    return res.status(400).json({
+      status: 'invalid_signature',
+      message: 'Payment webhook signature verification failed'
+    });
+  }
+
+  // 6. Parse JSON payload from verified raw bytes (ONLY after HMAC signature is cryptographically verified)
+  if (Buffer.isBuffer(req.body) || typeof req.body !== 'object' || req.body === null) {
+    try {
+      req.body = JSON.parse(rawPayload.toString('utf8'));
+    } catch (parseErr) {
+      logger.warn('[Razorpay Webhook] Failed to parse JSON body from verified payload');
+      return res.status(400).json({
+        status: 'malformed_json',
+        message: 'Invalid JSON payload structure'
+      });
     }
   }
 

@@ -149,7 +149,24 @@ app.use(cors({
 app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), handleStripeWebhook);
 app.post('/api/stripe-connect/webhook', express.raw({ type: 'application/json' }), handleStripeConnectWebhook);
 
-app.use(express.json({ limit: '16mb' }));
+// Razorpay Webhook MUST preserve exact raw request bytes before express.json() parses the body!
+app.use('/api/payments/webhook', express.raw({ type: '*/*' }), (req, res, next) => {
+  if (Buffer.isBuffer(req.body) && req.body.length > 0) {
+    req.rawBody = req.body;
+  } else {
+    req.rawBody = null;
+  }
+  next();
+});
+
+app.use(express.json({
+  limit: '16mb',
+  verify: (req, res, buf) => {
+    if (!req.rawBody) {
+      req.rawBody = buf;
+    }
+  }
+}));
 app.use(express.urlencoded({ limit: '16mb', extended: true }));
 
 // Custom middleware

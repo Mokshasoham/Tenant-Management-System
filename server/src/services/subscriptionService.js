@@ -936,12 +936,30 @@ export async function verifySubscriptionPayment({
 
   // Order binding guard: User must have an active pending order matching this plan
   let subscription = await Subscription.findOne({ user: userId, role: normalizedRole });
+
+  // Idempotency: If already verified and active for this exact order and payment, return existing subscription
+  if (
+    subscription &&
+    subscription.razorpayOrderId === razorpayOrderId &&
+    subscription.planId === targetPlanId &&
+    (!razorpayPaymentId || subscription.razorpayPaymentId === razorpayPaymentId)
+  ) {
+    logger.info(`[Subscription] Idempotently returning already-activated subscription for order ${razorpayOrderId}`);
+    return getUserSubscription(userId, normalizedRole);
+  }
+
   if (!subscription || !subscription.pendingOrderId || subscription.pendingOrderId !== razorpayOrderId) {
     throw new AppError('Razorpay order was not initiated for this user or subscription upgrade', 400);
   }
   if (subscription.pendingPlanId && subscription.pendingPlanId !== targetPlanId) {
     throw new AppError('Subscription plan does not match the initiated upgrade order', 400);
   }
+  if (subscription.pendingBillingCycle && subscription.pendingBillingCycle !== billingCycle) {
+    throw new AppError('Subscription billing cycle does not match the initiated upgrade order', 400);
+  }
+
+  const expectedAmountPaise = Math.round(Number(targetPlan.price) * 100);
+  const expectedCurrency = 'INR';
 
   let isPaymentValid = false;
 
@@ -962,22 +980,47 @@ export async function verifySubscriptionPayment({
     const body = razorpayOrderId + '|' + razorpayPaymentId;
     const expectedSig = crypto.createHmac('sha256', resolvedKeySecret).update(body).digest('hex');
 
-    isPaymentValid = expectedSig === razorpaySignature;
+    const cleanSig = String(razorpaySignature || '').trim();
+    const expectedSigBuffer = Buffer.from(expectedSig.toLowerCase(), 'utf8');
+    const clientSigBuffer = Buffer.from(cleanSig.toLowerCase(), 'utf8');
 
-    if (!isPaymentValid) {
+    const isHmacValid = (
+      expectedSigBuffer.length === clientSigBuffer.length &&
+      crypto.timingSafeEqual(expectedSigBuffer, clientSigBuffer)
+    );
+
+    if (isHmacValid) {
+      isPaymentValid = true;
+    } else {
+      // SEC-03: Fallback: Verify payment details directly via Razorpay API fetch with strict checks
       try {
         const rzp = getRazorpayClient();
         const paymentDetails = await rzp.payments.fetch(razorpayPaymentId);
-        if (paymentDetails && (paymentDetails.status === 'captured' || paymentDetails.status === 'authorized')) {
+
+        // Required Conditions:
+        // 1. paymentDetails must exist
+        // 2. paymentDetails.order_id exactly matches pending order bound to this subscription
+        // 3. paymentDetails.amount exactly matches expected amount in paise
+        // 4. paymentDetails.currency matches expected currency ('INR')
+        // 5. paymentDetails.status must strictly be 'captured' (authorized is NOT settled)
+        const matchesOrder = paymentDetails && String(paymentDetails.order_id) === String(razorpayOrderId);
+        const matchesAmount = paymentDetails && Number(paymentDetails.amount) === expectedAmountPaise;
+        const matchesCurrency = paymentDetails && String(paymentDetails.currency || '').toUpperCase() === expectedCurrency;
+        const isCaptured = paymentDetails && String(paymentDetails.status || '').toLowerCase() === 'captured';
+
+        if (matchesOrder && matchesAmount && matchesCurrency && isCaptured) {
           isPaymentValid = true;
+          logger.info(`[Subscription] Verified live payment fallback via Razorpay API fetch for order ${razorpayOrderId}`);
+        } else {
+          logger.warn(`[Subscription] Live payment fallback rejected for order ${razorpayOrderId}: matchesOrder=${matchesOrder}, matchesAmount=${matchesAmount}, matchesCurrency=${matchesCurrency}, status=${paymentDetails?.status}`);
         }
       } catch (apiErr) {
-        logger.warn(`[Subscription] Razorpay fetch verification fallback: ${apiErr.message}`);
+        logger.warn(`[Subscription] Razorpay fetch verification fallback failed: ${apiErr.message}`);
       }
     }
 
     if (!isPaymentValid) {
-      throw new AppError('Payment verification failed. Invalid Razorpay signature.', 400);
+      throw new AppError('Payment verification failed. Invalid Razorpay signature or payment details.', 400);
     }
   }
 
@@ -988,24 +1031,35 @@ export async function verifySubscriptionPayment({
   const durationDays = billingCycle === 'yearly' ? 365 : 30;
   const expiresAt = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000);
 
-  // Record Payment in database
+  // Record Payment in database (idempotent lookup)
   let paymentDoc = null;
   try {
-    paymentDoc = await Payment.create({
-      type: 'subscription_upgrade',
-      tenant: normalizedRole === 'tenant' ? userId : undefined,
-      owner: normalizedRole === 'manager' ? userId : undefined,
-      amount: targetPlan.price,
-      amountPaid: targetPlan.price,
-      paymentMethod: 'razorpay',
-      status: 'paid',
-      paidAt: new Date(),
-      reference: razorpayPaymentId,
-      razorpayOrderId,
-      razorpayPaymentId,
-      razorpaySignature,
-      notes: `Subscription Upgrade to ${targetPlan.planName} (${billingCycle})`,
+    const existingPayment = await Payment.findOne({
+      $or: [
+        { razorpayPaymentId },
+        { reference: razorpayPaymentId }
+      ]
     });
+
+    if (existingPayment) {
+      paymentDoc = existingPayment;
+    } else {
+      paymentDoc = await Payment.create({
+        type: 'subscription_upgrade',
+        tenant: normalizedRole === 'tenant' ? userId : undefined,
+        owner: normalizedRole === 'manager' ? userId : undefined,
+        amount: targetPlan.price,
+        amountPaid: targetPlan.price,
+        paymentMethod: 'razorpay',
+        status: 'paid',
+        paidAt: new Date(),
+        reference: razorpayPaymentId,
+        razorpayOrderId,
+        razorpayPaymentId,
+        razorpaySignature,
+        notes: `Subscription Upgrade to ${targetPlan.planName} (${billingCycle})`,
+      });
+    }
   } catch (payErr) {
     logger.warn(`[Subscription] Note: Payment record logging: ${payErr.message}`);
   }

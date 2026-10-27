@@ -1016,14 +1016,17 @@ export const verifyUnlockRazorpayPayment = asyncHandler(async (req, res) => {
             .update(body)
             .digest('hex');
 
-        let isPaymentValid = (expectedSig === razorpaySignature);
+        const cleanSig = String(razorpaySignature || '').trim();
+        const genBuffer = Buffer.from(expectedSig.toLowerCase(), 'utf8');
+        const clientBuffer = Buffer.from(cleanSig.toLowerCase(), 'utf8');
+        let isPaymentValid = (genBuffer.length === clientBuffer.length && crypto.timingSafeEqual(genBuffer, clientBuffer));
 
         if (!isPaymentValid) {
             try {
                 const rzp = getRazorpayClient();
                 const paymentDetails = await rzp.payments.fetch(razorpayPaymentId);
-                // Captured only - authorized payments are not settled
-                if (paymentDetails && paymentDetails.status === 'captured' && Number(paymentDetails.amount) === feeInPaise) {
+                // Captured only - authorized payments are not settled; order_id and amount must match
+                if (paymentDetails && String(paymentDetails.order_id) === String(razorpayOrderId) && paymentDetails.status === 'captured' && Number(paymentDetails.amount) === feeInPaise) {
                     isPaymentValid = true;
                 }
             } catch (apiErr) {

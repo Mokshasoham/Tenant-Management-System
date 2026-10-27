@@ -69,11 +69,21 @@ const mockBillSyncService = {
 const mockRazorpayOrdersCreate = jest.fn().mockResolvedValue({
   id: 'order_live_rzp_98765'
 });
+const mockRazorpayPaymentsFetch = jest.fn().mockResolvedValue({
+  id: 'pay_live_rent_valid_456',
+  order_id: 'order_live_rent_valid_123',
+  amount: 1010000,
+  currency: 'INR',
+  status: 'captured'
+});
 
 jest.unstable_mockModule('razorpay', () => ({
   default: jest.fn().mockImplementation(() => ({
     orders: {
       create: mockRazorpayOrdersCreate
+    },
+    payments: {
+      fetch: mockRazorpayPaymentsFetch
     }
   }))
 }));
@@ -1551,6 +1561,240 @@ describe('Mock Payment Integration Regression Test Suite', () => {
         message: expect.stringContaining('Razorpay order is not bound to a valid checkout session')
       });
     });
+
+    it('14.3: in live mode, missing RAZORPAY_KEY_SECRET fails closed with 503', async () => {
+      process.env.ENABLE_MOCK_PAYMENTS = 'false';
+      delete process.env.RAZORPAY_KEY_SECRET;
+
+      const userId = new mongoose.Types.ObjectId();
+      const tenantId = new mongoose.Types.ObjectId();
+      const leaseId = new mongoose.Types.ObjectId();
+
+      const fakeUser = { _id: userId, email: 'tenant@example.com', role: 'tenant' };
+      const fakeTenant = { _id: tenantId, email: 'tenant@example.com' };
+
+      jest.spyOn(User, 'findById').mockReturnValue({ select: jest.fn().mockResolvedValue(fakeUser) });
+      jest.spyOn(Tenant, 'find').mockResolvedValue([fakeTenant]);
+      jest.spyOn(Tenant, 'findOne').mockResolvedValue(fakeTenant);
+      jest.spyOn(Lease, 'findById').mockReturnValue({
+        populate: jest.fn().mockResolvedValue({
+          _id: leaseId,
+          tenant: tenantId,
+          status: 'active',
+          rentAmount: 15000
+        })
+      });
+
+      const req = {
+        body: {
+          leaseId: leaseId.toString(),
+          razorpayOrderId: 'order_live_rent_123',
+          razorpayPaymentId: 'pay_live_rent_456',
+          razorpaySignature: 'a'.repeat(64)
+        },
+        user: { userId: userId.toString(), role: 'tenant' }
+      };
+      const res = createMockRes();
+
+      await expect(invokeHandler(verifyRazorpayRentPayment, req, res)).rejects.toMatchObject({
+        statusCode: 503,
+        message: expect.stringContaining('Razorpay payment gateway credentials not configured (RAZORPAY_KEY_SECRET missing)')
+      });
+    });
+
+    it('14.4: in live mode, order_test_ order ID prefix fails with 503 if live secret is missing (no hardcoded secret fallback)', async () => {
+      process.env.ENABLE_MOCK_PAYMENTS = 'false';
+      delete process.env.RAZORPAY_KEY_SECRET;
+
+      const userId = new mongoose.Types.ObjectId();
+      const tenantId = new mongoose.Types.ObjectId();
+      const leaseId = new mongoose.Types.ObjectId();
+
+      const fakeUser = { _id: userId, email: 'tenant@example.com', role: 'tenant' };
+      const fakeTenant = { _id: tenantId, email: 'tenant@example.com' };
+
+      jest.spyOn(User, 'findById').mockReturnValue({ select: jest.fn().mockResolvedValue(fakeUser) });
+      jest.spyOn(Tenant, 'find').mockResolvedValue([fakeTenant]);
+      jest.spyOn(Tenant, 'findOne').mockResolvedValue(fakeTenant);
+      jest.spyOn(Lease, 'findById').mockReturnValue({
+        populate: jest.fn().mockResolvedValue({
+          _id: leaseId,
+          tenant: tenantId,
+          status: 'active',
+          rentAmount: 15000
+        })
+      });
+
+      const req = {
+        body: {
+          leaseId: leaseId.toString(),
+          razorpayOrderId: 'order_test_attacker_supplied_prefix',
+          razorpayPaymentId: 'pay_test_attacker_supplied',
+          razorpaySignature: 'b'.repeat(64)
+        },
+        user: { userId: userId.toString(), role: 'tenant' }
+      };
+      const res = createMockRes();
+
+      // Proves that 'order_test_' prefix does NOT trigger fallback to hardcoded test secret 'J1XPHqYCTE8sSNhNtzarqYaQ'
+      await expect(invokeHandler(verifyRazorpayRentPayment, req, res)).rejects.toMatchObject({
+        statusCode: 503,
+        message: expect.stringContaining('Razorpay payment gateway credentials not configured (RAZORPAY_KEY_SECRET missing)')
+      });
+    });
+
+    it('14.5: in live mode with configured secret, malformed or mismatched signatures are rejected with 400', async () => {
+      process.env.ENABLE_MOCK_PAYMENTS = 'false';
+      const liveSecret = 'rzp_live_secret_sec02_test_99999';
+      process.env.RAZORPAY_KEY_SECRET = liveSecret;
+
+      const userId = new mongoose.Types.ObjectId();
+      const tenantId = new mongoose.Types.ObjectId();
+      const leaseId = new mongoose.Types.ObjectId();
+
+      const fakeUser = { _id: userId, email: 'tenant@example.com', role: 'tenant' };
+      const fakeTenant = { _id: tenantId, email: 'tenant@example.com' };
+
+      jest.spyOn(User, 'findById').mockReturnValue({ select: jest.fn().mockResolvedValue(fakeUser) });
+      jest.spyOn(Tenant, 'find').mockResolvedValue([fakeTenant]);
+      jest.spyOn(Tenant, 'findOne').mockResolvedValue(fakeTenant);
+      jest.spyOn(Lease, 'findById').mockReturnValue({
+        populate: jest.fn().mockResolvedValue({
+          _id: leaseId,
+          tenant: tenantId,
+          status: 'active',
+          rentAmount: 15000
+        })
+      });
+
+      // 1. Malformed non-hex signature
+      const malformedReq = {
+        body: {
+          leaseId: leaseId.toString(),
+          razorpayOrderId: 'order_live_rent_123',
+          razorpayPaymentId: 'pay_live_rent_456',
+          razorpaySignature: 'not_a_hex_signature'
+        },
+        user: { userId: userId.toString(), role: 'tenant' }
+      };
+      await expect(invokeHandler(verifyRazorpayRentPayment, malformedReq, createMockRes())).rejects.toMatchObject({
+        statusCode: 400,
+        message: 'Payment signature verification failed. Invalid transaction signature format.'
+      });
+
+      // 2. Valid hex format but mismatched HMAC
+      const mismatchedReq = {
+        body: {
+          leaseId: leaseId.toString(),
+          razorpayOrderId: 'order_live_rent_123',
+          razorpayPaymentId: 'pay_live_rent_456',
+          razorpaySignature: 'c'.repeat(64)
+        },
+        user: { userId: userId.toString(), role: 'tenant' }
+      };
+      await expect(invokeHandler(verifyRazorpayRentPayment, mismatchedReq, createMockRes())).rejects.toMatchObject({
+        statusCode: 400,
+        message: 'Payment signature verification failed. Invalid transaction signature.'
+      });
+    });
+
+    it('14.6: in live mode with configured secret, valid HMAC signature succeeds and settles payment', async () => {
+      process.env.ENABLE_MOCK_PAYMENTS = 'false';
+      const liveSecret = 'rzp_live_secret_sec02_test_99999';
+      process.env.RAZORPAY_KEY_SECRET = liveSecret;
+      process.env.RAZORPAY_KEY_ID = 'rzp_live_key_sec02_test';
+
+      const userId = new mongoose.Types.ObjectId();
+      const tenantId = new mongoose.Types.ObjectId();
+      const leaseId = new mongoose.Types.ObjectId();
+      const propertyId = new mongoose.Types.ObjectId();
+      const billId = new mongoose.Types.ObjectId();
+      const orderId = 'order_live_rent_valid_123';
+      const payId = 'pay_live_rent_valid_456';
+
+      const cryptoMod = (await import('crypto')).default;
+      const validHmacSig = cryptoMod.createHmac('sha256', liveSecret)
+        .update(`${orderId}|${payId}`)
+        .digest('hex');
+
+      const fakeUser = { _id: userId, email: 'tenant@example.com', role: 'tenant' };
+      const fakeTenant = { _id: tenantId, email: 'tenant@example.com' };
+      const fakeBill = {
+        _id: billId,
+        billNumber: 'BILL-1001',
+        tenant: fakeTenant,
+        lease: leaseId,
+        property: propertyId,
+        amountDue: 10000,
+        amountPaid: 0,
+        status: 'pending',
+        timeline: [],
+        save: jest.fn().mockResolvedValue(true)
+      };
+
+      jest.spyOn(User, 'findById').mockReturnValue({ select: jest.fn().mockResolvedValue(fakeUser) });
+      jest.spyOn(Tenant, 'find').mockResolvedValue([fakeTenant]);
+      jest.spyOn(Tenant, 'findOne').mockResolvedValue(fakeTenant);
+      jest.spyOn(Bill, 'findById').mockReturnValue({
+        populate: jest.fn().mockResolvedValue(fakeBill)
+      });
+      jest.spyOn(Property, 'findById').mockResolvedValue({
+        _id: propertyId,
+        owner: new mongoose.Types.ObjectId()
+      });
+
+      const fakeSession = {
+        _id: new mongoose.Types.ObjectId(),
+        activeOrderId: orderId,
+        targetId: billId,
+        tenantId: tenantId,
+        dispatchState: 'PENDING',
+        save: jest.fn().mockResolvedValue(true)
+      };
+      jest.spyOn(CheckoutSession, 'findOne').mockResolvedValue(fakeSession);
+
+      const fakePayment = {
+        _id: new mongoose.Types.ObjectId(),
+        amount: 10000,
+        rentAmount: 10000,
+        status: 'pending',
+        lease: leaseId,
+        tenant: tenantId,
+        property: propertyId,
+        bill: billId,
+        save: jest.fn().mockResolvedValue(true)
+      };
+      jest.spyOn(Payment, 'findOne').mockResolvedValue(null);
+      jest.spyOn(Payment, 'create').mockResolvedValue(fakePayment);
+
+      const req = {
+        body: {
+          billId: billId.toString(),
+          razorpayOrderId: orderId,
+          razorpayPaymentId: payId,
+          razorpaySignature: validHmacSig
+        },
+        user: { userId: userId.toString(), role: 'tenant' },
+        razorpayClient: {
+          payments: {
+            fetch: jest.fn().mockResolvedValue({
+              id: payId,
+              order_id: orderId,
+              amount: 1010000,
+              currency: 'INR',
+              status: 'captured'
+            })
+          }
+        }
+      };
+      const res = createMockRes();
+
+      await invokeHandler(verifyRazorpayRentPayment, req, res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.body.success).toBe(true);
+      expect(fakeBill.status).toBe('paid');
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -1638,12 +1882,18 @@ describe('Mock Payment Integration Regression Test Suite', () => {
   // 16. Live Razorpay Webhook Protection
   // -------------------------------------------------------------------------
   describe('16. Live Razorpay Webhook Protection', () => {
+    const webhookSecret = 'whsec_test_secret_sec01_12345';
+
     it('16.1: rejects invalid webhook signature when secret is configured', async () => {
-      process.env.RAZORPAY_WEBHOOK_SECRET = 'whsec_test_secret_12345';
+      process.env.RAZORPAY_WEBHOOK_SECRET = webhookSecret;
+
+      const payloadObj = { event: 'payment.captured' };
+      const rawPayload = Buffer.from(JSON.stringify(payloadObj), 'utf8');
 
       const req = {
         headers: { 'x-razorpay-signature': 'invalid_forged_webhook_signature' },
-        body: { event: 'payment.captured' }
+        rawBody: rawPayload,
+        body: payloadObj
       };
       const res = createMockRes();
 
@@ -1654,21 +1904,29 @@ describe('Mock Payment Integration Regression Test Suite', () => {
     });
 
     it('16.2: ignores uncaptured events without mutating payment ledger', async () => {
-      delete process.env.RAZORPAY_WEBHOOK_SECRET;
+      process.env.RAZORPAY_WEBHOOK_SECRET = webhookSecret;
 
-      const req = {
-        headers: {},
-        body: {
-          event: 'payment.captured',
-          payload: {
-            payment: {
-              entity: {
-                id: 'pay_test_uncaptured',
-                status: 'authorized' // Uncaptured status
-              }
+      const payloadObj = {
+        event: 'payment.captured',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_test_uncaptured_123',
+              order_id: 'order_test_uncaptured_123',
+              status: 'authorized' // Uncaptured status
             }
           }
         }
+      };
+      const rawPayload = Buffer.from(JSON.stringify(payloadObj), 'utf8');
+
+      const cryptoMod = (await import('crypto')).default;
+      const validSig = cryptoMod.createHmac('sha256', webhookSecret).update(rawPayload).digest('hex');
+
+      const req = {
+        headers: { 'x-razorpay-signature': validSig },
+        rawBody: rawPayload,
+        body: payloadObj
       };
       const res = createMockRes();
 
@@ -1679,6 +1937,322 @@ describe('Mock Payment Integration Regression Test Suite', () => {
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.body.status).toBe('ignored_uncaptured');
       expect(spyPaymentSave).not.toHaveBeenCalled();
+    });
+
+    it('16.3: fails closed when RAZORPAY_WEBHOOK_SECRET is missing', async () => {
+      delete process.env.RAZORPAY_WEBHOOK_SECRET;
+
+      const req = {
+        headers: { 'x-razorpay-signature': 'a'.repeat(64) },
+        body: { event: 'payment.captured' }
+      };
+      const res = createMockRes();
+
+      await invokeHandler(handleRazorpayWebhook, req, res);
+
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.body.status).toBe('configuration_error');
+    });
+
+    it('16.4: rejects request when x-razorpay-signature header is missing', async () => {
+      process.env.RAZORPAY_WEBHOOK_SECRET = webhookSecret;
+
+      const req = {
+        headers: {},
+        body: { event: 'payment.captured' }
+      };
+      const res = createMockRes();
+
+      await invokeHandler(handleRazorpayWebhook, req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.body.status).toBe('missing_signature');
+    });
+
+    it('16.5: rejects request when raw payload is missing', async () => {
+      process.env.RAZORPAY_WEBHOOK_SECRET = webhookSecret;
+
+      const req = {
+        headers: { 'x-razorpay-signature': 'b'.repeat(64) },
+        rawBody: null,
+        body: null
+      };
+      const res = createMockRes();
+
+      await invokeHandler(handleRazorpayWebhook, req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.body.status).toBe('missing_raw_body');
+    });
+
+    it('16.6: successfully verifies valid signature over exact raw bytes, processes payment.captured, settles payment, and records revenue', async () => {
+      process.env.RAZORPAY_WEBHOOK_SECRET = webhookSecret;
+
+      const orderId = 'order_webhook_live_captured_111';
+      const paymentId = 'pay_webhook_live_captured_222';
+      const paymentDocId = new mongoose.Types.ObjectId();
+
+      const payloadObj = {
+        event: 'payment.captured',
+        payload: {
+          payment: {
+            entity: {
+              id: paymentId,
+              order_id: orderId,
+              amount: 1500000,
+              currency: 'INR',
+              status: 'captured'
+            }
+          }
+        }
+      };
+      const rawPayload = Buffer.from(JSON.stringify(payloadObj), 'utf8');
+
+      const cryptoMod = (await import('crypto')).default;
+      const validSig = cryptoMod.createHmac('sha256', webhookSecret).update(rawPayload).digest('hex');
+
+      const fakePayment = {
+        _id: paymentDocId,
+        razorpayOrderId: orderId,
+        amount: 15000,
+        rentAmount: 15000,
+        status: 'pending',
+        tenant: new mongoose.Types.ObjectId(),
+        lease: new mongoose.Types.ObjectId(),
+        property: new mongoose.Types.ObjectId(),
+        owner: new mongoose.Types.ObjectId(),
+        save: jest.fn().mockResolvedValue(true)
+      };
+
+      jest.spyOn(Payment, 'findOne').mockResolvedValue(fakePayment);
+
+      const req = {
+        headers: { 'x-razorpay-signature': validSig },
+        rawBody: rawPayload,
+        body: payloadObj
+      };
+      const res = createMockRes();
+
+      await invokeHandler(handleRazorpayWebhook, req, res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.body.status).toBe('ok');
+      expect(fakePayment.status).toBe('paid');
+      expect(fakePayment.razorpayPaymentId).toBe(paymentId);
+      expect(fakePayment.providerStatus).toBe('captured');
+      expect(fakePayment.save).toHaveBeenCalled();
+      expect(mockPlatformFeeService.recordVerifiedRevenue).toHaveBeenCalledWith(expect.objectContaining({
+        paymentId: paymentDocId,
+        razorpayOrderId: orderId,
+        razorpayPaymentId: paymentId,
+        providerStatus: 'captured'
+      }));
+    });
+
+    it('16.7: proves JSON key ordering or whitespace alterations in raw buffer cannot bypass validation', async () => {
+      process.env.RAZORPAY_WEBHOOK_SECRET = webhookSecret;
+
+      const rawPayloadReceived = Buffer.from('{"event": "payment.captured",  "spaces": true}', 'utf8');
+      const canonicalPayload = Buffer.from('{"event":"payment.captured","spaces":true}', 'utf8');
+
+      const cryptoMod = (await import('crypto')).default;
+      const canonicalSig = cryptoMod.createHmac('sha256', webhookSecret).update(canonicalPayload).digest('hex');
+
+      const req = {
+        headers: { 'x-razorpay-signature': canonicalSig },
+        rawBody: rawPayloadReceived,
+        body: { event: 'payment.captured', spaces: true }
+      };
+      const res = createMockRes();
+
+      await invokeHandler(handleRazorpayWebhook, req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.body.status).toBe('invalid_signature');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 16B. Real Express Route Pipeline & Middleware Integration
+  // -------------------------------------------------------------------------
+  describe('16B. Real Express Route Pipeline & Middleware Integration', () => {
+    const webhookSecret = 'whsec_pipeline_test_sec01_12345';
+    let app;
+    let server;
+    let baseUrl;
+
+    beforeAll(async () => {
+      const { default: expressMod } = await import('express');
+      const { default: paymentRouter } = await import('../../src/routes/paymentRoutes.js');
+
+      app = expressMod();
+
+      // Mirror exact production middleware chain from server/src/index.js:
+      // 1. Raw body capture on /api/payments/webhook before express.json()
+      app.use('/api/payments/webhook', expressMod.raw({ type: '*/*' }), (req, res, next) => {
+        if (Buffer.isBuffer(req.body) && req.body.length > 0) {
+          req.rawBody = req.body;
+        } else {
+          req.rawBody = null;
+        }
+        next();
+      });
+
+      // 2. Global JSON parser with verify hook
+      app.use(expressMod.json({
+        limit: '16mb',
+        verify: (req, res, buf) => {
+          if (!req.rawBody) req.rawBody = buf;
+        }
+      }));
+
+      // 3. Mount paymentRoutes on /api/payments
+      app.use('/api/payments', paymentRouter);
+
+      // 4. Mount error handler
+      const { errorHandler } = await import('../../src/utils/errorHandling.js');
+      app.use(errorHandler);
+
+      // Start on ephemeral port
+      await new Promise((resolve) => {
+        server = app.listen(0, '127.0.0.1', () => {
+          const port = server.address().port;
+          baseUrl = `http://127.0.0.1:${port}`;
+          resolve();
+        });
+      });
+    });
+
+    afterAll(async () => {
+      if (server) {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+
+    const sendPipelineRequest = (path, body, headers = {}) => {
+      return new Promise(async (resolve, reject) => {
+        const httpMod = (await import('http')).default;
+        const url = new URL(path, baseUrl);
+        const buf = Buffer.isBuffer(body) ? body : Buffer.from(body || '', 'utf8');
+
+        const req = httpMod.request({
+          hostname: url.hostname,
+          port: url.port,
+          path: url.pathname,
+          method: 'POST',
+          headers: {
+            'Content-Length': buf.length,
+            ...headers
+          }
+        }, (res) => {
+          let data = '';
+          res.on('data', chunk => data += chunk);
+          res.on('end', () => {
+            let json = null;
+            try { json = JSON.parse(data); } catch {}
+            resolve({ statusCode: res.statusCode, body: json || data });
+          });
+        });
+        req.on('error', reject);
+        req.write(buf);
+        req.end();
+      });
+    };
+
+    it('16.8: exercises real Express route pipeline: raw buffer preserved, HMAC verified, payload parsed into object, and payment settled', async () => {
+      process.env.RAZORPAY_WEBHOOK_SECRET = webhookSecret;
+
+      const orderId = 'order_pipeline_live_111';
+      const paymentId = 'pay_pipeline_live_222';
+      const paymentDocId = new mongoose.Types.ObjectId();
+
+      const payloadObj = {
+        event: 'payment.captured',
+        payload: {
+          payment: {
+            entity: {
+              id: paymentId,
+              order_id: orderId,
+              amount: 1500000,
+              currency: 'INR',
+              status: 'captured'
+            }
+          }
+        }
+      };
+      const rawPayload = Buffer.from(JSON.stringify(payloadObj), 'utf8');
+
+      const cryptoMod = (await import('crypto')).default;
+      const validSig = cryptoMod.createHmac('sha256', webhookSecret).update(rawPayload).digest('hex');
+
+      const fakePayment = {
+        _id: paymentDocId,
+        razorpayOrderId: orderId,
+        amount: 15000,
+        rentAmount: 15000,
+        status: 'pending',
+        tenant: new mongoose.Types.ObjectId(),
+        lease: new mongoose.Types.ObjectId(),
+        property: new mongoose.Types.ObjectId(),
+        owner: new mongoose.Types.ObjectId(),
+        save: jest.fn().mockResolvedValue(true)
+      };
+
+      jest.spyOn(Payment, 'findOne').mockResolvedValue(fakePayment);
+
+      const res = await sendPipelineRequest('/api/payments/webhook', rawPayload, {
+        'Content-Type': 'application/json',
+        'x-razorpay-signature': validSig
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.status).toBe('ok');
+      expect(fakePayment.status).toBe('paid');
+      expect(fakePayment.razorpayPaymentId).toBe(paymentId);
+      expect(fakePayment.providerStatus).toBe('captured');
+    });
+
+    it('16.9: exercises real Express route pipeline with malformed JSON and bad signature: fails with 400 invalid_signature without calling JSON.parse', async () => {
+      process.env.RAZORPAY_WEBHOOK_SECRET = webhookSecret;
+
+      const malformedBody = 'NOT_JSON{broken:';
+      const res = await sendPipelineRequest('/api/payments/webhook', malformedBody, {
+        'Content-Type': 'application/json',
+        'x-razorpay-signature': 'f'.repeat(64)
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body.status).toBe('invalid_signature');
+    });
+
+    it('16.10: exercises real Express route pipeline with empty body: fails with 400 missing_raw_body', async () => {
+      process.env.RAZORPAY_WEBHOOK_SECRET = webhookSecret;
+
+      const res = await sendPipelineRequest('/api/payments/webhook', '', {
+        'Content-Type': 'application/json',
+        'x-razorpay-signature': '0'.repeat(64)
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body.status).toBe('missing_raw_body');
+    });
+
+    it('16.11: proves other JSON payment routes still have req.body parsed as object through express.json', async () => {
+      process.env.ENABLE_MOCK_PAYMENTS = 'true';
+
+      const jsonPayload = JSON.stringify({
+        leaseId: 'invalid_lease_id',
+        razorpayOrderId: 'order_test_123',
+        razorpayPaymentId: 'pay_test_123',
+        razorpaySignature: 'sig'
+      });
+
+      const res = await sendPipelineRequest('/api/payments/verify-razorpay', jsonPayload, {
+        'Content-Type': 'application/json'
+      });
+
+      expect(res.statusCode).toBe(401);
+      expect(res.body.message).toMatch(/unauthorized|authentication required|token/i);
     });
   });
 
