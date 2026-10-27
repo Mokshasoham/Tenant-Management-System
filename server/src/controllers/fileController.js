@@ -1,16 +1,20 @@
 import FileMetadata from '../models/FileMetadata.js';
 import FileStorage from '../models/FileStorage.js';
-import { 
-  verifyFileAccessPermission, 
-  generateSecureS3Url, 
-  generateLocalOneTimeToken, 
-  verifyLocalOneTimeToken 
+import {
+  verifyFileAccessPermission,
+  generateSecureS3Url,
+  generateLocalOneTimeToken,
+  verifyLocalOneTimeToken
 } from '../services/fileService.js';
 import { verifyToken } from '../utils/jwt.js';
 import { AppError, asyncHandler } from '../utils/errorHandling.js';
 import logger from '../utils/logger.js';
 import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
+import fs from 'fs';
+import path from 'path';
+import storageConfig from '../platform/config/storage.js';
+import { resolveSafeStoragePath, isPathWithinRoot } from '../platform/storage/storageProvider.js';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
@@ -24,6 +28,9 @@ if (process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
     },
   });
 }
+
+export const getS3Client = () => s3Client;
+export const setS3Client = (client) => { s3Client = client; };
 
 /**
  * Endpoint to obtain a temporary secure signed URL or local fallback URL.
@@ -161,36 +168,62 @@ export const downloadFile = asyncHandler(async (req, res) => {
 
   logger.info(`[FileController Auditing] Access logged for fileId: ${fileId}, MIME: ${fileRecord.mimeType}`);
 
-  // If S3 is active, stream from S3 or redirect
-  if (s3Client && process.env.AWS_S3_BUCKET_NAME) {
+  const bucketName = process.env.AWS_S3_BUCKET_NAME || process.env.S3_BUCKET_NAME;
+
+  // 1. If S3 is active, stream from S3 or redirect
+  if (s3Client && bucketName) {
     try {
       const command = new GetObjectCommand({
-        Bucket: process.env.AWS_S3_BUCKET_NAME,
+        Bucket: bucketName,
         Key: fileRecord.key,
       });
       const s3Url = await getSignedUrl(s3Client, command, { expiresIn: 300 });
       return res.redirect(s3Url);
     } catch (err) {
-      logger.error('[FileController S3 Download Error] Falling back to MongoDB:', err);
+      logger.error('[FileController S3 Download Error] S3 redirect failed, checking local storages:', err.message);
     }
   }
 
-  // Fallback streaming from MongoDB FileStorage collection
-  const cleanFilename = fileRecord.key.split('/').pop();
-  const dbFile = await FileStorage.findOne({ filename: cleanFilename });
-  if (!dbFile) {
-    throw new AppError('File binary content not found in database', 404);
+  const cleanFilename = fileRecord.key ? fileRecord.key.split('/').pop() : fileRecord.filename;
+  const category = fileRecord.category || (fileRecord.key && fileRecord.key.includes('/') ? fileRecord.key.split('/')[0] : 'uploads');
+  const safeFilename = path.basename(cleanFilename || '');
+  const safeCategory = path.basename(category || '');
+
+  // 2. Check local disk storage with strict path containment
+  let localFilePath = null;
+  try {
+    localFilePath = resolveSafeStoragePath(storageConfig.localPath, safeCategory, safeFilename);
+  } catch (pathErr) {
+    logger.warn(`[FileController Download] Unsafe storage path for fileId ${fileId}: ${pathErr.message}`);
   }
 
-  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Content-Type', fileRecord.mimeType || 'application/pdf');
+  if (localFilePath && fs.existsSync(localFilePath)) {
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', fileRecord.mimeType || 'application/octet-stream');
 
-  const isDownload = req.query.download === 'true' || req.query.disposition === 'attachment';
-  const disposition = isDownload ? 'attachment' : 'inline';
-  res.setHeader('Content-Disposition', `${disposition}; filename="${fileRecord.filename || 'document.pdf'}"`);
+    const isDownload = req.query.download === 'true' || req.query.disposition === 'attachment';
+    const disposition = isDownload ? 'attachment' : 'inline';
+    res.setHeader('Content-Disposition', `${disposition}; filename="${fileRecord.filename || safeFilename}"`);
 
-  res.send(dbFile.data);
+    return res.sendFile(localFilePath);
+  }
+
+  // 3. Legacy Fallback: streaming from MongoDB FileStorage collection (for older seeded/DB records)
+  const dbFile = await FileStorage.findOne({ filename: safeFilename });
+  if (dbFile && dbFile.data) {
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', fileRecord.mimeType || dbFile.mimeType || 'application/octet-stream');
+
+    const isDownload = req.query.download === 'true' || req.query.disposition === 'attachment';
+    const disposition = isDownload ? 'attachment' : 'inline';
+    res.setHeader('Content-Disposition', `${disposition}; filename="${fileRecord.filename || safeFilename}"`);
+
+    return res.send(dbFile.data);
+  }
+
+  throw new AppError('File binary content not found', 404);
 });
 
 /**
@@ -198,38 +231,92 @@ export const downloadFile = asyncHandler(async (req, res) => {
  */
 export const accessFileByFilename = asyncHandler(async (req, res) => {
   const { filename } = req.params;
-
-  // 1. Try FileStorage lookup directly
-  const dbFile = await FileStorage.findOne({ filename });
-  if (dbFile) {
-    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Content-Type', dbFile.mimeType || 'image/webp');
-    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
-    return res.send(dbFile.data);
+  if (!filename || typeof filename !== 'string') {
+    throw new AppError('Filename parameter is required', 400);
   }
 
-  // 2. Try FileMetadata lookup
+  // Reject traversal markers, separators, drive letters, UNC, and null bytes early
+  if (filename.includes('..') || filename.includes('/') || filename.includes('\\') ||
+      filename.includes('\0') || /^[a-zA-Z]:/.test(filename) || filename.startsWith('\\\\')) {
+    throw new AppError('Invalid filename: path traversal characters are not permitted', 400);
+  }
+
+  const safeFilename = path.basename(filename.trim());
+  if (!safeFilename || safeFilename === '.' || safeFilename === '..') {
+    throw new AppError('Invalid filename parameter', 400);
+  }
+
+  // 1. Try FileMetadata lookup
   const meta = await FileMetadata.findOne({
     $or: [
-      { filename },
-      { key: new RegExp(filename + '$', 'i') },
-      { key: `properties/${filename}` },
-      { key: `chat/${filename}` },
-      { key: `avatars/${filename}` },
+      { filename: safeFilename },
+      { key: new RegExp(safeFilename + '$', 'i') },
+      { key: `properties/${safeFilename}` },
+      { key: `chat/${safeFilename}` },
+      { key: `avatars/${safeFilename}` },
+      { key: `maintenance/${safeFilename}` },
+      { key: `leases/${safeFilename}` },
+      { key: `invoices/${safeFilename}` },
+      { key: `kyc/${safeFilename}` }
     ]
   });
 
   if (meta) {
-    const cleanName = meta.key ? meta.key.split('/').pop() : meta.filename;
+    const cleanName = meta.key ? path.basename(meta.key) : safeFilename;
+    const category = meta.category || (meta.key && meta.key.includes('/') ? path.basename(meta.key.split('/')[0]) : 'properties');
+    let localFilePath = null;
+    try {
+      localFilePath = resolveSafeStoragePath(storageConfig.localPath, category, cleanName);
+    } catch (err) {
+      logger.warn(`[FileController Access] Unsafe storage path in meta for ${safeFilename}: ${err.message}`);
+    }
+
+    // Check disk first
+    if (localFilePath && fs.existsSync(localFilePath)) {
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Content-Type', meta.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `inline; filename="${meta.filename || cleanName}"`);
+      return res.sendFile(localFilePath);
+    }
+
+    // Check legacy FileStorage
     const fileData = await FileStorage.findOne({ filename: cleanName });
-    if (fileData) {
+    if (fileData && fileData.data) {
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Content-Type', meta.mimeType || fileData.mimeType || 'image/webp');
-      res.setHeader('Content-Disposition', `inline; filename="${meta.filename || filename}"`);
+      res.setHeader('Content-Disposition', `inline; filename="${meta.filename || cleanName}"`);
       return res.send(fileData.data);
     }
+  }
+
+  // 2. Try direct local disk lookup across known categories with strict path containment
+  const KNOWN_CATEGORIES = ['properties', 'chat', 'avatars', 'kyc', 'leases', 'invoices', 'reviews', 'maintenance'];
+  for (const cat of KNOWN_CATEGORIES) {
+    let diskPath = null;
+    try {
+      diskPath = resolveSafeStoragePath(storageConfig.localPath, cat, safeFilename);
+    } catch (_) {
+      continue;
+    }
+    if (diskPath && fs.existsSync(diskPath)) {
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+      return res.sendFile(diskPath);
+    }
+  }
+
+  // 3. Try legacy FileStorage lookup directly
+  const dbFile = await FileStorage.findOne({ filename: safeFilename });
+  if (dbFile && dbFile.data) {
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', dbFile.mimeType || 'image/webp');
+    res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+    return res.send(dbFile.data);
   }
 
   throw new AppError('File not found', 404);
@@ -241,6 +328,15 @@ export const accessFileByFilename = asyncHandler(async (req, res) => {
  */
 export const resolveLegacyUploadAlias = asyncHandler(async (req, res, next) => {
   const { category, filename } = req.params;
+
+  if (!category || !filename ||
+      category.includes('..') || category.includes('/') || category.includes('\\') || category.includes('\0') ||
+      filename.includes('..') || filename.includes('/') || filename.includes('\\') || filename.includes('\0') ||
+      /^[a-zA-Z]:/.test(category) || /^[a-zA-Z]:/.test(filename) ||
+      category.startsWith('\\\\') || filename.startsWith('\\\\')) {
+    throw new AppError('Invalid upload alias path parameters', 400);
+  }
+
   const key = `${category}/${filename}`;
 
   const fileRecord = await FileMetadata.findOne({ $or: [{ key }, { filename }] });
@@ -258,10 +354,11 @@ export const resolveLegacyUploadAlias = asyncHandler(async (req, res, next) => {
     fileRecord.lastAccessedAt = new Date();
     await fileRecord.save();
 
-    if (s3Client && process.env.AWS_S3_BUCKET_NAME) {
+    const bucketName = process.env.AWS_S3_BUCKET_NAME || process.env.S3_BUCKET_NAME;
+    if (s3Client && bucketName) {
       try {
         const command = new GetObjectCommand({
-          Bucket: process.env.AWS_S3_BUCKET_NAME,
+          Bucket: bucketName,
           Key: fileRecord.key,
         });
         const s3Url = await getSignedUrl(s3Client, command, { expiresIn: 300 });
@@ -271,8 +368,26 @@ export const resolveLegacyUploadAlias = asyncHandler(async (req, res, next) => {
       }
     }
 
-    const dbFile = await FileStorage.findOne({ filename: fileRecord.key.split('/').pop() });
-    if (dbFile) {
+    // Check disk with strict path containment
+    const cleanName = path.basename(fileRecord.key ? fileRecord.key.split('/').pop() : fileRecord.filename);
+    const safeCategory = path.basename(category);
+    let localFilePath = null;
+    try {
+      localFilePath = resolveSafeStoragePath(storageConfig.localPath, safeCategory, cleanName);
+    } catch (err) {
+      logger.warn(`[LegacyAlias Disk Path Error]: ${err.message}`);
+    }
+
+    if (localFilePath && fs.existsSync(localFilePath)) {
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Content-Type', fileRecord.mimeType);
+      res.setHeader('Content-Disposition', `inline; filename="${fileRecord.filename || cleanName}"`);
+      return res.sendFile(localFilePath);
+    }
+
+    const dbFile = await FileStorage.findOne({ filename: cleanName });
+    if (dbFile && dbFile.data) {
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Content-Type', fileRecord.mimeType);

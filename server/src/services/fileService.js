@@ -10,6 +10,8 @@ import FileMetadata from '../models/FileMetadata.js';
 import FileStorage from '../models/FileStorage.js';
 import logger from '../utils/logger.js';
 import config from '../config/config.js';
+import storageConfig from '../platform/config/storage.js';
+import { resolveSafeStoragePath, isPathWithinRoot } from '../platform/storage/storageProvider.js';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -17,15 +19,24 @@ const __dirname = path.dirname(__filename);
 
 let s3Client;
 
-if (process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
-  s3Client = new S3Client({
-    region: process.env.AWS_REGION || 'us-east-1',
-    credentials: {
-      accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-    },
-  });
-}
+const initS3Client = () => {
+  if (process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
+    return new S3Client({
+      region: process.env.AWS_REGION || 'us-east-1',
+      credentials: {
+        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+      },
+    });
+  }
+  return null;
+};
+
+s3Client = initS3Client();
+
+export const getS3Client = () => s3Client;
+export const setS3Client = (client) => { s3Client = client; };
+export const resetS3Client = () => { s3Client = initS3Client(); };
 
 import FILE_CATEGORIES from '../constants/fileCategories.js';
 
@@ -97,12 +108,22 @@ export const uploadFileBuffer = async (
 
   // 1. Validation & Deduplication Check
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  const s3Bucket = process.env.AWS_S3_BUCKET_NAME || process.env.S3_BUCKET_NAME;
+  const isS3Configured = Boolean(s3Client && s3Bucket);
+
   if (uploaderId) {
     const existingMetadata = await FileMetadata.findOne({ sha256, uploader: uploaderId, category });
     if (existingMetadata) {
       const cleanName = existingMetadata.key ? existingMetadata.key.split('/').pop() : existingMetadata.filename;
-      const storageExists = await FileStorage.findOne({ filename: cleanName });
-      if (storageExists || (s3Client && process.env.AWS_S3_BUCKET_NAME)) {
+      const categoryDir = existingMetadata.category || category;
+      let diskPath = null;
+      try {
+        diskPath = resolveSafeStoragePath(storageConfig.localPath, categoryDir, cleanName);
+      } catch (_) {}
+      const diskExists = diskPath && fs.existsSync(diskPath);
+      const storageExists = diskExists || (await FileStorage.findOne({ filename: cleanName }));
+
+      if (storageExists || isS3Configured) {
         logger.info(`[FileService Deduplication] Identical file found for uploader ${uploaderId} (SHA256: ${sha256}). Reusing existing file URL.`);
         return existingMetadata;
       } else {
@@ -123,55 +144,72 @@ export const uploadFileBuffer = async (
     throw new AppError(`File size exceeds the limit of ${maxSize / (1024 * 1024)}MB for ${category}.`, 400);
   }
 
-  // 2. Generate Unique S3 Key
+  // 2. Generate Unique Key
   const uniqueId = crypto.randomUUID();
-  const safeFilename = typeof filename === 'string' ? filename : 'file.bin';
+  const safeFilename = typeof filename === 'string' ? path.basename(filename) : 'file.bin';
   const ext = path.extname(safeFilename) || '';
   const cleanFilename = `${category}-${uniqueId}${ext}`;
   const key = `${category}/${cleanFilename}`;
 
   let url = '';
 
-  // 3. Upload to S3 if configured (with 3.5s timeout race to prevent hanging on cold/unreachable S3)
-  if (s3Client && process.env.AWS_S3_BUCKET_NAME) {
+  // 3. Upload to S3 if configured
+  if (isS3Configured) {
     logger.info(`[FileService] Uploading ${filename} to AWS S3 key: ${key}`);
+    const abortController = new AbortController();
+    const timeoutMs = storageConfig.uploadTimeoutMs || 10000;
+    let timeoutId;
+
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => {
+        abortController.abort();
+        reject(new AppError('File storage service timed out. Please try again.', 503));
+      }, timeoutMs);
+    });
+
     const params = {
-      Bucket: process.env.AWS_S3_BUCKET_NAME,
+      Bucket: s3Bucket,
       Key: key,
       Body: buffer,
       ContentType: mimeType,
     };
+
     try {
       const command = new PutObjectCommand(params);
-      const s3UploadPromise = s3Client.send(command);
-      const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('S3 upload timeout')), 3500));
+      const s3UploadPromise = s3Client.send(command, { abortSignal: abortController.signal });
       await Promise.race([s3UploadPromise, timeoutPromise]);
-      url = `https://${process.env.AWS_S3_BUCKET_NAME}.s3.${process.env.AWS_REGION || 'us-east-1'}.amazonaws.com/${key}`;
+      clearTimeout(timeoutId);
+      url = `https://${s3Bucket}.s3.${process.env.AWS_REGION || 'us-east-1'}.amazonaws.com/${key}`;
     } catch (err) {
-      logger.warn('[FileService S3] S3 upload failed or timed out, falling back to MongoDB FileStorage:', err.message);
-      s3Client = null; 
-    }
-  }
-
-  // 4. Local DB Fallback storage (Eliminates disk dependencies)
-  if (!url) {
-    logger.info(`[FileService] S3 not configured or failed. Storing ${filename} to MongoDB FileStorage.`);
-    try {
-      await FileStorage.findOneAndUpdate(
-        { filename: cleanFilename },
-        { filename: cleanFilename, mimeType, data: buffer },
-        { upsert: true, new: true }
-      );
-      url = `/api/files/access/${cleanFilename}`;
-      
-      // Mirror to disk uploads directory for fast local static serving if directory exists
-      const localDir = path.join(__dirname, '..', '..', 'uploads', category);
-      if (!fs.existsSync(localDir)) {
-        fs.mkdirSync(localDir, { recursive: true });
+      clearTimeout(timeoutId);
+      logger.error(`[FileService S3] S3 upload failed for key ${key}: ${err.message}`);
+      // Do not set s3Client = null. Do not fall back to MongoDB or disk.
+      if (err instanceof AppError) {
+        throw err;
       }
-      fs.writeFileSync(path.join(localDir, cleanFilename), buffer);
+      throw new AppError('File storage service is temporarily unavailable. Please try again.', 503);
+    }
+  } else {
+    // 4. Local Disk storage (when S3 is not configured)
+    if (!storageConfig.allowLocalStorage) {
+      logger.error('[FileService] S3 storage backend is required in production environment but not configured.');
+      throw new AppError('File storage backend is not configured for production environment.', 500);
+    }
+
+    logger.info(`[FileService] S3 not configured. Storing ${filename} to local filesystem.`);
+    try {
+      const localFilePath = resolveSafeStoragePath(storageConfig.localPath, category || 'chat', cleanFilename);
+      const targetDir = path.dirname(localFilePath);
+
+      if (!fs.existsSync(targetDir)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+      }
+
+      await fs.promises.writeFile(localFilePath, buffer);
+      url = `/api/files/download/pending`;
     } catch (err) {
-      logger.error('[FileService Local Fallback Error] Failed to persist file:', err);
+      logger.error('[FileService Local Fallback Error] Failed to persist file to disk:', err);
+      if (err instanceof AppError) throw err;
       throw new AppError('File storage persistence failure', 500);
     }
   }
@@ -191,7 +229,7 @@ export const uploadFileBuffer = async (
       relatedModel: relatedModelName,
     });
 
-    if (!s3Client || !process.env.AWS_S3_BUCKET_NAME) {
+    if (!isS3Configured) {
       fileRecord.url = `/api/files/download/${fileRecord._id}`;
       await fileRecord.save();
     }
@@ -442,10 +480,13 @@ export const deleteFileFromStorage = async (key, filename) => {
           { url: `/api/files/access/${targetFilename}` }
         ]
       });
-      const categoryDir = typeof key === 'string' && key.includes('/') ? key.split('/')[0] : 'avatars';
-      const localDir = path.join(__dirname, '..', '..', 'uploads', categoryDir);
-      const localPath = path.join(localDir, targetFilename);
-      if (typeof localPath === 'string' && fs.existsSync(localPath)) {
+      const categoryDir = typeof key === 'string' && key.includes('/') ? path.basename(key.split('/')[0]) : 'avatars';
+      const safeTarget = path.basename(targetFilename);
+      let localPath = null;
+      try {
+        localPath = resolveSafeStoragePath(storageConfig.localPath, categoryDir, safeTarget);
+      } catch (_) {}
+      if (localPath && fs.existsSync(localPath)) {
         fs.unlinkSync(localPath);
       }
     }

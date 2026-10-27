@@ -358,7 +358,6 @@ export const uploadPhasePhotos = asyncHandler(async (req, res) => {
 
     const Maintenance = (await import('../models/Maintenance.js')).default;
     const storageProvider = (await import('../platform/storage/storageProvider.js')).default;
-    const FileStorage = (await import('../models/FileStorage.js')).default;
 
     const ticket = await Maintenance.findById(id);
     if (!ticket) throw new AppError('Maintenance ticket not found', 404);
@@ -379,24 +378,6 @@ export const uploadPhasePhotos = asyncHandler(async (req, res) => {
         const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
         const filename = `${phase}_${id}_${timestamp}_${safeName}`;
         const result = await storageProvider.upload(file.buffer, filename, file.mimetype, 'maintenance');
-
-        // Store file buffer into MongoDB FileStorage collection for permanent fallback serving
-        try {
-            await FileStorage.findOneAndUpdate(
-                { filename },
-                {
-                    filename,
-                    category: 'maintenance',
-                    mimeType: file.mimetype,
-                    size: file.size,
-                    data: file.buffer,
-                    uploadedAt: new Date()
-                },
-                { upsert: true, new: true }
-            );
-        } catch (dbErr) {
-            console.warn('[uploadPhasePhotos] FileStorage DB backup warning:', dbErr.message);
-        }
 
         const record = {
             url: result.url,
