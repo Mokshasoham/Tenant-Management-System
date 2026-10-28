@@ -443,10 +443,23 @@ export const logout = asyncHandler(async (req, res) => {
 export const forgotPassword = asyncHandler(async (req, res, next) => {
   const { email } = req.body;
 
+  // Generic public response ensuring zero account enumeration
+  const genericResponse = {
+    success: true,
+    message: 'If an account exists for that email, password-reset instructions will be sent.',
+  };
+
+  if (!email || typeof email !== 'string') {
+    return res.status(200).json(genericResponse);
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+
   // 1) Get user based on POSTed email
-  const user = await User.findOne({ email });
+  const user = await User.findOne({ email: normalizedEmail });
   if (!user) {
-    throw new AppError('There is no user with that email address.', 404);
+    logger.info('[Auth] Password reset requested for non-existent email');
+    return res.status(200).json(genericResponse);
   }
 
   // 2) Generate the random reset token
@@ -468,8 +481,9 @@ export const forgotPassword = asyncHandler(async (req, res, next) => {
   const resetURL = `${clientOrigin}/reset-password/${resetToken}`;
   const message = `Forgot your password? Click the link below to reset it:\n\n${resetURL}\n\nIf you didn't forget your password, please ignore this email!`;
 
-  // Always log to console for development/demo (The "Yesterday" behavior)
-  console.log(`\n--- PASSWORD RESET SIMULATION --- \nURL: ${resetURL}\nTOKEN: ${resetToken}\n---------------------------------\n`);
+  if (process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'test') {
+    console.log(`\n--- PASSWORD RESET SIMULATION --- \nURL: ${resetURL}\nTOKEN: ${resetToken}\n---------------------------------\n`);
+  }
   logger.info(`Password reset link generated for ${user.email}`);
 
   try {
@@ -479,15 +493,14 @@ export const forgotPassword = asyncHandler(async (req, res, next) => {
       message,
     });
   } catch (err) {
-    logger.error(`Password reset email failed for ${user.email}:`, err);
-    throw new AppError('Failed to send password reset email. Please try again later.', 500);
+    logger.error(`Password reset email failed for ${user.email}:`, err.message || err);
+    user.passwordResetToken = undefined;
+    user.passwordResetExpires = undefined;
+    await user.save({ validateBeforeSave: false }).catch(() => {});
   }
 
-  // Return success response only if email was sent successfully
-  res.status(200).json({
-    success: true,
-    message: 'Reset link sent successfully to your email.',
-  });
+  // Return identical generic response
+  return res.status(200).json(genericResponse);
 });
 
 export const resetPassword = asyncHandler(async (req, res) => {
