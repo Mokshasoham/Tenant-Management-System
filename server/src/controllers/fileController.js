@@ -1,5 +1,6 @@
 import FileMetadata from '../models/FileMetadata.js';
 import FileStorage from '../models/FileStorage.js';
+import User from '../models/User.js';
 import {
   verifyFileAccessPermission,
   generateSecureS3Url,
@@ -132,11 +133,46 @@ export const downloadFile = asyncHandler(async (req, res) => {
     : (req.query.token || req.query.authorization);
 
   if (!currentUser && rawToken) {
+    let isUserTokenValid = false;
     try {
       const decoded = verifyToken(rawToken);
-      currentUser = decoded;
+      if (decoded && decoded.userId) {
+        const user = await User.findById(decoded.userId)
+          .select('tokenVersion isActive role isSuperAdmin')
+          .lean();
+
+        if (user && user.isActive) {
+          const storedVersion = (user.tokenVersion !== undefined && user.tokenVersion !== null && !isNaN(Number(user.tokenVersion)))
+            ? Number(user.tokenVersion)
+            : 0;
+
+          let claimVersion = 0;
+          let isValidClaim = true;
+          if (decoded.tokenVersion !== undefined && decoded.tokenVersion !== null) {
+            const parsed = Number(decoded.tokenVersion);
+            if (isNaN(parsed)) isValidClaim = false;
+            else claimVersion = parsed;
+          }
+
+          if (isValidClaim && claimVersion === storedVersion) {
+            currentUser = {
+              ...decoded,
+              userId: user._id.toString(),
+              _id: user._id,
+              id: user._id.toString(),
+              role: user.role,
+              isSuperAdmin: Boolean(user.role === 'super_admin' || user.isSuperAdmin === true),
+            };
+            isUserTokenValid = true;
+          }
+        }
+      }
     } catch (_) {
-      // Fallback check if it's a signed one-time file token
+      // Ignored: Token is invalid or expired
+    }
+
+    // Fallback: If not a valid user token, check if it's a signed one-time file token
+    if (!isUserTokenValid) {
       const isValidOneTime = verifyLocalOneTimeToken(rawToken, fileId);
       if (isValidOneTime) {
         try {

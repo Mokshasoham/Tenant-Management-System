@@ -1,9 +1,13 @@
 import jwt from 'jsonwebtoken';
 import config from '../config/config.js';
 
-export const generateToken = (userId, role) => {
+export const generateToken = (userId, role, tokenVersion = 0) => {
+  const versionNum = (tokenVersion !== undefined && tokenVersion !== null && !isNaN(Number(tokenVersion)))
+    ? Number(tokenVersion)
+    : 0;
+
   return jwt.sign(
-    { userId, role },
+    { userId, role, tokenVersion: versionNum },
     config.JWT_SECRET,
     { expiresIn: config.JWT_EXPIRE }
   );

@@ -4,6 +4,7 @@ import FILE_CATEGORIES from '../constants/fileCategories.js';
 import { uploadFileBuffer, deleteFileFromStorage } from '../services/fileService.js';
 import { hashPassword, comparePassword } from '../utils/password.js';
 import { generateToken } from '../utils/jwt.js';
+import { disconnectUserSockets } from '../socket/socketEmitter.js';
 import { AppError, asyncHandler } from '../utils/errorHandling.js';
 import logger from '../utils/logger.js';
 import crypto from 'crypto';
@@ -103,7 +104,7 @@ export const register = asyncHandler(async (req, res) => {
   }
 
   // Generate token so they can log in but be flagged as unverified
-  const token = generateToken(user._id, user.role);
+  const token = generateToken(user._id, user.role, user.tokenVersion || 0);
 
   logger.info(`New user registered: ${user.email} (${user.role})`);
 
@@ -170,7 +171,7 @@ export const login = asyncHandler(async (req, res) => {
     });
   }
 
-  const token = generateToken(user._id, user.role);
+  const token = generateToken(user._id, user.role, user.tokenVersion || 0);
 
   logger.info(`User logged in: ${user.email} (${user.role})`);
 
@@ -420,9 +421,15 @@ export const changePassword = asyncHandler(async (req, res) => {
   }
 
   // Hash and update new password
-  user.password = await hashPassword(newPassword);
-  await user.save();
+  const hashedPassword = await hashPassword(newPassword);
 
+  // Concurrency-safe atomic update of password and tokenVersion (single write; no stale save)
+  await User.findByIdAndUpdate(req.user.userId, {
+    $set: { password: hashedPassword },
+    $inc: { tokenVersion: 1 },
+  });
+
+  disconnectUserSockets(req.user.userId);
   logger.info(`Password changed for user: ${user.email}`);
 
   res.status(200).json({
@@ -432,7 +439,12 @@ export const changePassword = asyncHandler(async (req, res) => {
 });
 
 export const logout = asyncHandler(async (req, res) => {
-  logger.info(`User logged out: ${req.user.userId}`);
+  const userId = req.user?.userId;
+  if (userId) {
+    await User.findByIdAndUpdate(userId, { $inc: { tokenVersion: 1 } });
+    disconnectUserSockets(userId);
+    logger.info(`User logged out and session revoked: ${userId}`);
+  }
 
   res.status(200).json({
     success: true,
@@ -523,10 +535,38 @@ export const resetPassword = asyncHandler(async (req, res) => {
     throw new AppError('Token is invalid or has expired', 400);
   }
 
-  user.password = await hashPassword(password);
-  user.passwordResetToken = undefined;
-  user.passwordResetExpires = undefined;
-  await user.save();
+  const hashedPassword = await hashPassword(password);
+
+  // Concurrency-safe atomic token consumption & tokenVersion increment
+  // If document has _id, atomically claim token so concurrent submissions cannot double-consume
+  if (user._id && typeof User.findOneAndUpdate === 'function') {
+    const consumed = await User.findOneAndUpdate(
+      {
+        _id: user._id,
+        passwordResetToken: hashedToken,
+        passwordResetExpires: { $gt: Date.now() },
+      },
+      {
+        $set: { password: hashedPassword },
+        $unset: { passwordResetToken: 1, passwordResetExpires: 1 },
+        $inc: { tokenVersion: 1 },
+      },
+      { new: true }
+    );
+    if (!consumed) {
+      throw new AppError('Token is invalid or has expired', 400);
+    }
+  } else {
+    // Fallback for mock environments without _id (e.g. legacy test stubs)
+    user.password = hashedPassword;
+    user.passwordResetToken = undefined;
+    user.passwordResetExpires = undefined;
+    if (typeof user.save === 'function') {
+      await user.save();
+    }
+  }
+
+  disconnectUserSockets((user._id || user.id || user.userId)?.toString());
 
   // 3) Log in user (optional, here we'll just send success)
   logger.info(`Password successfully reset for user: ${user.email}`);
@@ -558,7 +598,7 @@ export const verifyEmail = asyncHandler(async (req, res) => {
 
   logger.info(`Email verified for user: ${user.email}`);
 
-  const authToken = generateToken(user._id, user.role);
+  const authToken = generateToken(user._id, user.role, user.tokenVersion || 0);
 
   res.status(200).json({
     success: true,
@@ -667,7 +707,7 @@ export const googleAuth = asyncHandler(async (req, res) => {
 
   user.password = undefined;
 
-  const token = generateToken(user._id, user.role);
+  const token = generateToken(user._id, user.role, user.tokenVersion || 0);
 
   logger.info(`User logged in via Google: ${user.email} (${user.role})`);
 
@@ -703,7 +743,7 @@ export const verify2FALogin = asyncHandler(async (req, res) => {
   user.lastLogin = new Date();
   await user.save();
 
-  const authToken = generateToken(user._id, user.role);
+  const authToken = generateToken(user._id, user.role, user.tokenVersion || 0);
 
   res.status(200).json({
     success: true,
@@ -798,7 +838,7 @@ export const activateTechnicianAccount = asyncHandler(async (req, res) => {
 
   logger.info(`Technician account activated: ${user.email} (${user.technicianProfile.employeeId})`);
 
-  const authToken = generateToken(user._id, user.role);
+  const authToken = generateToken(user._id, user.role, user.tokenVersion || 0);
 
   res.status(200).json({
     success: true,

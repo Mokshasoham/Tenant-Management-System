@@ -22,19 +22,103 @@ const socketHandler = (server) => {
     // Register io instance for DI socketEmitter
     setIoInstance(io);
 
-    // Authenticate socket connections
-    io.use((socket, next) => {
-        const token = socket.handshake.auth.token;
-        if (!token) return next(new Error('Authentication error'));
+    // Authenticate socket connections during handshake
+    io.use(async (socket, next) => {
+        const token = socket.handshake.auth?.token;
+        if (!token) return next(new Error('Authentication error: No token provided'));
 
-        jwt.verify(token, config.JWT_SECRET, (err, decoded) => {
-            if (err) return next(new Error('Authentication error'));
-            socket.user = decoded;
+        let decoded;
+        try {
+            decoded = jwt.verify(token, config.JWT_SECRET);
+        } catch (err) {
+            return next(new Error('Authentication error: Invalid or expired token'));
+        }
+
+        if (!decoded || !decoded.userId) {
+            return next(new Error('Authentication error: Invalid token payload'));
+        }
+
+        try {
+            const user = await User.findById(decoded.userId)
+                .select('tokenVersion isActive role isSuperAdmin')
+                .lean();
+
+            if (!user) {
+                return next(new Error('Authentication error: User not found'));
+            }
+
+            if (!user.isActive) {
+                return next(new Error('Authentication error: Account deactivated'));
+            }
+
+            const storedVersion = (user.tokenVersion !== undefined && user.tokenVersion !== null && !isNaN(Number(user.tokenVersion)))
+                ? Number(user.tokenVersion)
+                : 0;
+
+            let claimVersion = 0;
+            if (decoded.tokenVersion !== undefined && decoded.tokenVersion !== null) {
+                const parsed = Number(decoded.tokenVersion);
+                if (isNaN(parsed)) return next(new Error('Authentication error: Malformed token version claim'));
+                claimVersion = parsed;
+            }
+
+            if (claimVersion !== storedVersion) {
+                return next(new Error('Authentication error: Session revoked'));
+            }
+
+            socket.user = {
+                ...decoded,
+                userId: user._id.toString(),
+                role: user.role,
+                isSuperAdmin: Boolean(user.role === 'super_admin' || user.isSuperAdmin === true),
+                tokenVersion: claimVersion,
+            };
             next();
-        });
+        } catch (err) {
+            logger.error(`[Socket] Handshake DB error: ${err.message}`);
+            return next(new Error('Authentication error: Service unavailable'));
+        }
     });
 
     const onlineUsers = new Map(); // userId -> socketId
+
+    // Helper for event-time session, active status, and tokenVersion validation
+    const validateEventSession = async (socket) => {
+        const uId = socket.user?.userId;
+        if (!uId) {
+            socket.emit('error', { message: 'Unauthorized: No active session' });
+            socket.disconnect(true);
+            return null;
+        }
+
+        try {
+            const currentUser = await User.findById(uId).select('tokenVersion isActive role isSuperAdmin').lean();
+            if (!currentUser || !currentUser.isActive) {
+                socket.emit('error', { message: 'Unauthorized: Account deactivated or session expired' });
+                socket.disconnect(true);
+                return null;
+            }
+
+            const storedVersion = (currentUser.tokenVersion !== undefined && currentUser.tokenVersion !== null)
+                ? Number(currentUser.tokenVersion)
+                : 0;
+            const claimVersion = (socket.user?.tokenVersion !== undefined && socket.user?.tokenVersion !== null)
+                ? Number(socket.user.tokenVersion)
+                : 0;
+
+            if (claimVersion !== storedVersion) {
+                socket.emit('error', { message: 'Unauthorized: Session revoked' });
+                socket.disconnect(true);
+                return null;
+            }
+
+            return currentUser;
+        } catch (err) {
+            logger.error(`[Socket] Event session validation error for user ${uId}: ${err.message}`);
+            socket.emit('error', { message: 'Authentication service temporarily unavailable' });
+            return null;
+        }
+    };
 
     io.on('connection', async (socket) => {
         const userId = socket.user.userId;
@@ -57,12 +141,16 @@ const socketHandler = (server) => {
             const { receiverId, content, attachments, propertyId } = data;
             
             try {
+                // Event-time active status and revocation check for defense-in-depth
+                const currentUser = await validateEventSession(socket);
+                if (!currentUser) return;
+
                 // Authorize relationship strictly at event time: Tenant <-> Active Lease <-> Property <-> Manager
                 const authCheck = await messagingAuthService.verifyRelationship(
                     userId,
                     receiverId,
                     propertyId,
-                    userRole
+                    currentUser.role || userRole
                 );
 
                 if (!authCheck.isAuthorized) {
@@ -115,25 +203,34 @@ const socketHandler = (server) => {
             }
         });
 
-        // 2. Typing Indicator (Event-time authorization)
+        // 2. Typing Indicator (Event-time session check & authorization)
         socket.on('typing', async (data) => {
             const { receiverId, isTyping } = data;
             try {
-                const authCheck = await messagingAuthService.verifyRelationship(userId, receiverId, null, userRole);
-                if (!authCheck.isAuthorized && userRole !== 'admin') return;
+                const currentUser = await validateEventSession(socket);
+                if (!currentUser) return;
+
+                const effectiveRole = currentUser.role || userRole;
+                const authCheck = await messagingAuthService.verifyRelationship(userId, receiverId, null, effectiveRole);
+                if (!authCheck.isAuthorized && effectiveRole !== 'admin') return;
                 io.to(receiverId).emit('userTyping', { userId, isTyping });
             } catch (err) {
                 // Ignore error on typing
             }
         });
 
-        // 3. Mark Message as Read (Event-time authorization)
+        // 3. Mark Message as Read (Event-time session check & authorization)
         socket.on('markAsRead', async (data) => {
             const { messageIds, senderId } = data;
             try {
-                const authCheck = await messagingAuthService.verifyRelationship(userId, senderId, null, userRole);
-                if (!authCheck.isAuthorized && userRole !== 'admin') return;
+                const currentUser = await validateEventSession(socket);
+                if (!currentUser) return;
 
+                const effectiveRole = currentUser.role || userRole;
+                const authCheck = await messagingAuthService.verifyRelationship(userId, senderId, null, effectiveRole);
+                if (!authCheck.isAuthorized && effectiveRole !== 'admin') return;
+
+                // Scoped strictly to messages where caller is receiver
                 await Message.updateMany(
                     { _id: { $in: messageIds }, receiver: userId },
                     { read: true, readAt: new Date() }
@@ -141,19 +238,45 @@ const socketHandler = (server) => {
                 // Notify sender that their messages were read
                 io.to(senderId).emit('messagesRead', { receiverId: userId, messageIds });
             } catch (err) {
-                  logger.error(`Error marking messages as read: ${err.message}`);
+                logger.error(`Error marking messages as read: ${err.message}`);
             }
         });
 
-        // 4. Delete Message
+        // 4. Delete Message (Event-time session check & strict authorization)
         socket.on('deleteMessage', async (data) => {
-            const { messageId, receiverId } = data;
+            const { messageId } = data || {};
             try {
-                await Message.findByIdAndUpdate(messageId, { isDeleted: true, deletedBy: userId });
-                io.to(receiverId).emit('messageDeleted', { messageId });
+                const currentUser = await validateEventSession(socket);
+                if (!currentUser) return;
+
+                if (!messageId) {
+                    return socket.emit('error', { message: 'Message ID is required' });
+                }
+
+                const message = await Message.findById(messageId);
+                if (!message) {
+                    return socket.emit('error', { message: 'Message not found' });
+                }
+
+                const isSender = String(message.sender) === String(userId);
+                const isReceiver = String(message.receiver) === String(userId);
+                const isAdmin = currentUser.role === 'admin' || currentUser.role === 'super_admin' || currentUser.isSuperAdmin === true;
+
+                if (!isSender && !isReceiver && !isAdmin) {
+                    logger.warn(`Unauthorized socket deleteMessage attempt by user ${userId} for message ${messageId}`);
+                    return socket.emit('error', { message: 'Forbidden: Cannot delete this message' });
+                }
+
+                message.isDeleted = true;
+                message.deletedBy = userId;
+                await message.save();
+
+                const targetRecipient = isSender ? String(message.receiver) : String(message.sender);
+                io.to(targetRecipient).emit('messageDeleted', { messageId });
                 socket.emit('messageDeleted', { messageId });
             } catch (err) {
                 logger.error(`Error deleting message: ${err.message}`);
+                socket.emit('error', { message: 'Failed to delete message' });
             }
         });
 

@@ -6,6 +6,7 @@ import { AppError, asyncHandler } from '../utils/errorHandling.js';
 import { hashPassword } from '../utils/password.js';
 import logger from '../utils/logger.js';
 import { uploadFileBuffer } from '../services/fileService.js';
+import { disconnectUserSockets } from '../socket/socketEmitter.js';
 
 const resolveUserUrls = (user, req) => {
   if (!user) return user;
@@ -160,6 +161,20 @@ export const updateUser = asyncHandler(async (req, res) => {
     }
   }
 
+  const roleChanged = updateData.role && updateData.role !== targetUser.role;
+  const statusChanged = updateData.isActive !== undefined && updateData.isActive !== targetUser.isActive;
+  const superAdminChanged = updateData.isSuperAdmin !== undefined && updateData.isSuperAdmin !== targetUser.isSuperAdmin;
+
+  // Ensure demoting from super_admin explicitly clears isSuperAdmin
+  if (updateData.role && updateData.role !== 'super_admin') {
+    updateData.isSuperAdmin = false;
+  }
+
+  if (roleChanged || statusChanged || superAdminChanged) {
+    updateData.$inc = { ...(updateData.$inc || {}), tokenVersion: 1 };
+    disconnectUserSockets(id);
+  }
+
   const user = await User.findByIdAndUpdate(id, updateData, {
     new: true,
     runValidators: true,
@@ -183,7 +198,9 @@ export const deleteUser = asyncHandler(async (req, res) => {
     throw new AppError('User not found', 404);
   }
 
+  await User.findByIdAndUpdate(id, { $set: { isActive: false }, $inc: { tokenVersion: 1 } });
   await user.deleteOne();
+  disconnectUserSockets(id);
 
   logger.info(`User deleted: ${user.email}`);
 
@@ -217,18 +234,27 @@ export const assignRole = asyncHandler(async (req, res) => {
     throw new AppError('Forbidden: Cannot modify roles for Super Administrator accounts', 403);
   }
 
-  targetUser.role = role;
-  if (role !== 'super_admin' && !isCallerSuperAdmin) {
-    targetUser.isSuperAdmin = false;
+  const roleChanged = targetUser.role !== role;
+  const updateOps = { role };
+  if (role !== 'super_admin') {
+    updateOps.isSuperAdmin = false;
   }
-  await targetUser.save();
+  if (roleChanged) {
+    updateOps.$inc = { tokenVersion: 1 };
+  }
 
-  logger.info(`Role changed for user ${targetUser.email}: ${role}`);
+  const updatedUser = await User.findByIdAndUpdate(id, updateOps, { new: true, runValidators: true });
+
+  if (roleChanged) {
+    disconnectUserSockets((updatedUser?._id || id)?.toString());
+  }
+
+  logger.info(`Role changed for user ${updatedUser?.email || targetUser.email}: ${role}`);
 
   res.status(200).json({
     success: true,
     message: 'Role assigned successfully',
-    data: targetUser,
+    data: updatedUser || targetUser,
   });
 });
 
@@ -240,15 +266,25 @@ export const toggleUserStatus = asyncHandler(async (req, res) => {
     throw new AppError('User not found', 404);
   }
 
-  user.isActive = !user.isActive;
-  await user.save();
+  const newStatus = !user.isActive;
 
-  logger.info(`User status toggled: ${user.email} - ${user.isActive ? 'Active' : 'Inactive'}`);
+  const updatedUser = await User.findByIdAndUpdate(
+    id,
+    {
+      $set: { isActive: newStatus },
+      $inc: { tokenVersion: 1 },
+    },
+    { new: true, runValidators: true }
+  );
+
+  disconnectUserSockets((updatedUser?._id || user._id || id)?.toString());
+
+  logger.info(`User status toggled: ${updatedUser?.email || user.email} - ${newStatus ? 'Active' : 'Inactive'}`);
 
   res.status(200).json({
     success: true,
-    message: `User ${user.isActive ? 'activated' : 'deactivated'} successfully`,
-    data: user,
+    message: `User ${newStatus ? 'activated' : 'deactivated'} successfully`,
+    data: updatedUser || user,
   });
 });
 

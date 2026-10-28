@@ -306,7 +306,7 @@ export default function Navbar({ toggleSidebar }) {
 
   const isExpanded = isHovered || isFocusedWithin || searchOpen || showNotif;
 
-  const handleLogout = () => { logout(); navigate('/login'); };
+  const handleLogout = async () => { await logout(); navigate('/login'); };
 
   return (
     <nav 

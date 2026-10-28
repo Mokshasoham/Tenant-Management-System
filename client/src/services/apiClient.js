@@ -50,6 +50,7 @@ apiClient.interceptors.response.use(
       requestUrl.includes('/auth/google') ||
       requestUrl.includes('/auth/register') ||
       requestUrl.includes('/auth/login/2fa') ||
+      requestUrl.includes('/auth/logout') ||
       requestUrl.includes('/health');
 
     // Only redirect to /login for session expiration on PROTECTED app routes

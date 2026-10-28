@@ -111,11 +111,23 @@ const useAuthStore = create((set) => ({
     }
   },
 
-  logout: () => {
+  clearLocalAuth: () => {
     localStorage.removeItem('authToken');
     localStorage.removeItem('user');
     localStorage.removeItem('tms_compare_properties');
     set({ user: null, token: null, error: null });
+  },
+
+  logout: async () => {
+    const token = localStorage.getItem('authToken');
+    if (token) {
+      try {
+        await authService.logout();
+      } catch (err) {
+        console.warn('[AuthStore] Backend logout completed with error:', err?.message || err);
+      }
+    }
+    useAuthStore.getState().clearLocalAuth();
   },
 
   initializeAuth: () => {
