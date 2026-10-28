@@ -49,3 +49,86 @@ export const openSecureFile = async (docUrl) => {
   }
 };
 
+/**
+ * Centralized client-side helper to securely download authenticated reports (e.g. exit reports, renewal sheets).
+ * Issues an authenticated GET request via apiClient with responseType: 'blob' so the JWT session token
+ * is transmitted securely in the Authorization header instead of being exposed in URL query parameters.
+ *
+ * @param {string} endpointUrl - API route path (e.g., '/lease/123/exit-report')
+ * @param {string} fallbackFilename - Download filename (e.g., 'exit_report_123.pdf')
+ * @param {object} [options] - Optional configurations (e.g., { preview: false })
+ * @returns {Promise<boolean>} - True if download was initiated, false on error
+ */
+export const downloadAuthenticatedReport = async (endpointUrl, fallbackFilename = 'report.pdf', options = {}) => {
+  if (!endpointUrl) return false;
+
+  try {
+    const res = await apiClient.get(endpointUrl, { responseType: 'blob' });
+    // Support both direct Axios response object (res.data) and intercepted unwrapped response
+    const blob = (res && res.data instanceof Blob)
+      ? res.data
+      : (res instanceof Blob
+        ? res
+        : (res?.data ? new Blob([res.data], { type: 'application/pdf' }) : (res ? new Blob([res], { type: 'application/pdf' }) : null)));
+
+    if (!blob) {
+      throw new Error('No report data received from server');
+    }
+
+    const blobUrl = window.URL.createObjectURL(blob);
+
+    if (options.preview) {
+      window.open(blobUrl, '_blank');
+    } else {
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = fallbackFilename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+
+    // Safely delay object URL revocation to ensure the browser has initiated the download stream
+    setTimeout(() => {
+      try {
+        if (typeof window !== 'undefined' && window.URL && typeof window.URL.revokeObjectURL === 'function') {
+          window.URL.revokeObjectURL(blobUrl);
+        }
+      } catch (_) {}
+    }, 60000);
+
+    return true;
+  } catch (err) {
+    console.error('[downloadAuthenticatedReport] Failed to download report:', err);
+    let errorMessage = 'Failed to download report. Please try again.';
+
+    if (err?.response?.data instanceof Blob) {
+      try {
+        const errorText = await err.response.data.text();
+        const parsed = JSON.parse(errorText);
+        errorMessage = parsed?.message || parsed?.error?.message || errorMessage;
+      } catch (_) {
+        // Blob content was not valid JSON
+      }
+    } else if (typeof err?.response?.data === 'string') {
+      try {
+        const parsed = JSON.parse(err.response.data);
+        errorMessage = parsed?.message || parsed?.error?.message || err.response.data;
+      } catch (_) {
+        errorMessage = err.response.data;
+      }
+    } else if (err?.response?.data?.message) {
+      errorMessage = err.response.data.message;
+    } else if (err?.message) {
+      errorMessage = err.message;
+    }
+
+    if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+      window.alert(errorMessage);
+    } else if (typeof alert === 'function') {
+      alert(errorMessage);
+    }
+    return false;
+  }
+};
+

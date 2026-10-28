@@ -125,17 +125,18 @@ export const downloadFile = asyncHandler(async (req, res) => {
     throw new AppError('File not found', 404);
   }
 
-  // Authenticate user from standard req.user, Authorization header, or token query string
+  // Authenticate user from standard req.user, Authorization header, or specialized file query token
   let currentUser = req.user;
 
-  const rawToken = req.headers.authorization?.startsWith('Bearer ')
-    ? req.headers.authorization.split(' ')[1]
-    : (req.query.token || req.query.authorization);
+  // 1. Authorization header: standard application access tokens
+  const authHeader = req.headers?.authorization;
+  const headerToken = (typeof authHeader === 'string' && authHeader.startsWith('Bearer '))
+    ? authHeader.split(' ')[1]
+    : null;
 
-  if (!currentUser && rawToken) {
-    let isUserTokenValid = false;
+  if (!currentUser && headerToken) {
     try {
-      const decoded = verifyToken(rawToken);
+      const decoded = verifyToken(headerToken);
       if (decoded && decoded.userId) {
         const user = await User.findById(decoded.userId)
           .select('tokenVersion isActive role isSuperAdmin')
@@ -163,23 +164,32 @@ export const downloadFile = asyncHandler(async (req, res) => {
               role: user.role,
               isSuperAdmin: Boolean(user.role === 'super_admin' || user.isSuperAdmin === true),
             };
-            isUserTokenValid = true;
           }
         }
       }
     } catch (_) {
-      // Ignored: Token is invalid or expired
+      // Ignored: Header token is invalid or expired
+    }
+  }
+
+  // 2. Query token: ONLY specialized short-lived one-time file tokens bound to fileId
+  const queryToken = req.query?.token || req.query?.authorization;
+  if (queryToken) {
+    // SECURITY: Never call verifyToken() on query tokens and never treat query tokens as application session JWTs.
+    // Query tokens are strictly restricted to verifyLocalOneTimeToken(queryToken, fileId).
+    const isValidOneTime = verifyLocalOneTimeToken(queryToken, fileId);
+    if (!isValidOneTime) {
+      throw new AppError('Unauthorized: Invalid, expired, or unauthorized query token', 401);
     }
 
-    // Fallback: If not a valid user token, check if it's a signed one-time file token
-    if (!isUserTokenValid) {
-      const isValidOneTime = verifyLocalOneTimeToken(rawToken, fileId);
-      if (isValidOneTime) {
-        try {
-          const decodedPayload = jwt.decode(rawToken);
-          currentUser = { userId: decodedPayload?.userId, role: decodedPayload?.role || 'user' };
-        } catch (_) {}
-      }
+    try {
+      const decodedPayload = jwt.decode(queryToken);
+      // Do NOT copy a role claim or invent user privileges from specialized file tokens.
+      currentUser = {
+        userId: decodedPayload?.userId?.toString?.() || decodedPayload?.userId,
+      };
+    } catch (_) {
+      throw new AppError('Unauthorized: Malformed file token', 401);
     }
   }
 
@@ -432,9 +442,9 @@ export const resolveLegacyUploadAlias = asyncHandler(async (req, res, next) => {
     }
   }
 
-  // For private files, redirect them to access route via query authorization if token present
-  const token = req.query.token || req.headers.authorization?.split(' ')[1];
-  if (token) {
+  // For private files, redirect them to access route if credentials/tokens present
+  const hasAuth = req.headers?.authorization || req.query?.token || req.query?.authorization;
+  if (hasAuth) {
     // Map request parameters to run through standard download logic
     req.params.fileId = fileRecord._id.toString();
     return downloadFile(req, res, next);

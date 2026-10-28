@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import apiClient from '../services/apiClient';
+import { downloadAuthenticatedReport } from '../utils/fileAccess';
 import { History, FileText, Download } from 'lucide-react';
 
 export default function LeaseHistoryPage() {
@@ -22,9 +23,8 @@ export default function LeaseHistoryPage() {
     fetchLeases();
   }, []);
 
-  const handleDownloadExitReport = (leaseId) => {
-    const token = localStorage.getItem('authToken');
-    window.open(`/api/lease/${leaseId}/exit-report?token=${token}`, '_blank');
+  const handleDownloadExitReport = async (leaseId) => {
+    await downloadAuthenticatedReport(`/lease/${leaseId}/exit-report`, `exit_report_${leaseId}.pdf`);
   };
 
   if (loading) {
