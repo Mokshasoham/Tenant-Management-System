@@ -12,7 +12,8 @@
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",
     "lint": "eslint src/",
     "format": "prettier --write src/",
-    "test:file": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage=false"
+    "test:file": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage=false",
+    "test:unit": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage=false tests/unit/routePrecedence.test.js tests/unit/bookingAuthorization.test.js tests/unit/startupSafety.test.js tests/unit/fileUrlSecurity.test.js tests/unit/fileStorageSafety.test.js tests/unit/authSecurity.test.js tests/unit/networkSecurity.test.js tests/unit/stagingSafety.test.js tests/unit/subscriptionPaymentSecurity.test.js tests/unit/propertyMediaMemorySafety.test.js tests/unit/propertyPublishingIntegrity.test.js tests/unit/bundleSplittingContracts.test.js --forceExit"
   },
   "keywords": [
     "mern",
