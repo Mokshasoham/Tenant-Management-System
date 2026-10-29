@@ -14,6 +14,7 @@ import fs from 'fs';
 import mongoose from 'mongoose';
 import connectDB from './config/database.js';
 import config from './config/config.js';
+import { corsOriginDelegate, parseTrustProxy } from './config/networkSecurity.js';
 import logger from './utils/logger.js';
 import { requestLogger, securityHeaders } from './middleware/common.js';
 import { errorHandler, notFoundHandler } from './utils/errorHandling.js';
@@ -82,6 +83,10 @@ import schedulerRegistry from './platform/scheduler/SchedulerRegistry.js';
 
 const app = express();
 
+// Reverse-Proxy Trust Configuration
+const trustProxySetting = parseTrustProxy(process.env.TRUST_PROXY, process.env.NODE_ENV);
+app.set('trust proxy', trustProxySetting);
+
 // Server Startup Lifecycle Pipeline
 try {
   // 1. Validate Environment
@@ -125,20 +130,7 @@ try {
 app.use(helmetConfig);
 app.use(compression());
 app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin) return callback(null, true);
-    const allowedOrigins = [
-      config.CORS_ORIGIN,
-      'https://main.d1fq6q7ihzuzlq.amplifyapp.com',
-      'http://localhost:5173',
-      'http://localhost:3000',
-      'http://127.0.0.1:5173',
-    ].filter(Boolean);
-    if (allowedOrigins.includes(origin) || origin.endsWith('.amplifyapp.com') || process.env.NODE_ENV !== 'production') {
-      return callback(null, true);
-    }
-    return callback(new Error('CORS policy error: Origin not allowed'), false);
-  },
+  origin: (origin, callback) => corsOriginDelegate(origin, callback),
   credentials: true,
 }));
 

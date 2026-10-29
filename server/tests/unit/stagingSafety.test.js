@@ -60,6 +60,20 @@ describe('TMS Staging Safety & Mock Payments Enforcement Test Suite', () => {
       );
     });
 
+    it('1.4 should force mock payments disabled when NODE_ENV=production even if ENABLE_MOCK_PAYMENTS=true', () => {
+      process.env.NODE_ENV = 'production';
+      process.env.ENABLE_MOCK_PAYMENTS = 'true';
+      expect(isMockPaymentsEnabled()).toBe(false);
+    });
+
+    it('1.5 should disable mock payments in production when ENABLE_MOCK_PAYMENTS is unset or false', () => {
+      process.env.NODE_ENV = 'production';
+      process.env.ENABLE_MOCK_PAYMENTS = 'false';
+      expect(isMockPaymentsEnabled()).toBe(false);
+      delete process.env.ENABLE_MOCK_PAYMENTS;
+      expect(isMockPaymentsEnabled()).toBe(false);
+    });
+
     it('6.4 should reject startup when ENABLE_MOCK_PAYMENTS=true but MOCK_PAYMENT_SECRET is missing', async () => {
       const { validateEnv } = await import('../../src/platform/config/validateEnv.js');
       process.env.APP_ENV = 'staging';
@@ -283,7 +297,7 @@ describe('TMS Staging Safety & Mock Payments Enforcement Test Suite', () => {
       );
     });
 
-    it('6.3 should permit ENABLE_MOCK_PAYMENTS=true when NODE_ENV=production and APP_ENV=staging while strictly blocking live gateway calls', async () => {
+    it('6.3 should force mock payments disabled when NODE_ENV=production even if APP_ENV=staging and ENABLE_MOCK_PAYMENTS=true', async () => {
       const { validateEnv } = await import('../../src/platform/config/validateEnv.js');
       process.env.APP_ENV = 'staging';
       process.env.NODE_ENV = 'production';
@@ -293,10 +307,7 @@ describe('TMS Staging Safety & Mock Payments Enforcement Test Suite', () => {
       process.env.EMAIL_ENABLED = 'false';
 
       expect(() => validateEnv()).not.toThrow();
-      expect(isMockPaymentsEnabled()).toBe(true);
-      expect(() => getRazorpayClient()).toThrow(
-        /Live payment gateway client creation is strictly blocked when ENABLE_MOCK_PAYMENTS is enabled/
-      );
+      expect(isMockPaymentsEnabled()).toBe(false);
     });
   });
 

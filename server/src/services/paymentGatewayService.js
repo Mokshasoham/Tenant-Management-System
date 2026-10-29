@@ -8,6 +8,9 @@ import logger from '../utils/logger.js';
  * Checks whether mock payments are enabled globally for the environment.
  */
 export function isMockPaymentsEnabled() {
+  if (process.env.NODE_ENV === 'production') {
+    return false;
+  }
   return process.env.ENABLE_MOCK_PAYMENTS === 'true' || config.ENABLE_MOCK_PAYMENTS === true;
 }
 
@@ -153,6 +156,7 @@ export function generateMockSignature(orderId, paymentId) {
  * Missing secret, missing parameters, malformed format, or mismatched signature return false.
  */
 export function verifyMockSignature(orderId, paymentId, signature) {
+  if (!isMockPaymentsEnabled()) return false;
   if (!signature || typeof signature !== 'string' || !orderId || !paymentId) return false;
   if (!signature.startsWith('mock_sig_')) return false;
 
@@ -209,6 +213,9 @@ export function verifyMockPayment({ orderId, paymentId, expectedAmountPaise, exp
  * Executes an offline durable mock refund without calling external gateway APIs.
  */
 export function executeMockRefund({ payment, refundAmount, reason, refundIntentId }) {
+  if (process.env.NODE_ENV === 'production') {
+    throw new AppError('Mock refunds cannot be executed in production environment', 400);
+  }
   if (!isMockPaymentsEnabled() && !payment?.isMock) {
     throw new AppError('executeMockRefund called on non-mock payment while mock mode is disabled', 400);
   }
