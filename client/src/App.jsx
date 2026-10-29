@@ -1,4 +1,5 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, Suspense, lazy } from 'react';
+import LoadingSpinner from './components/LoadingSpinner';
 import { BrowserRouter as Router, Routes, Route, Navigate, useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import { GoogleOAuthProvider } from '@react-oauth/google';
 import { HelmetProvider } from 'react-helmet-async';
@@ -7,119 +8,117 @@ import { ChatProvider } from './context/ChatContext';
 import { VerificationProvider } from './context/VerificationContext';
 
 // Pages
-import LoginPage from './pages/LoginPage';
-import RegisterPage from './pages/RegisterPage';
-import DashboardPage from './pages/DashboardPage';
-import TenantsPage from './pages/TenantsPage';
-import PropertiesPage from './pages/PropertiesPage';
-import LeasesPage from './pages/LeasesPage';
-import PaymentsPage from './pages/PaymentsPage';
-import BillsPage from './pages/BillsPage';
-import UsersPage from './pages/UsersPage';
-import ProfilePage from './pages/ProfilePage';
-import MaintenancePage from './pages/MaintenancePage';
-import AnalyticsPage from './pages/AnalyticsPage';
-import LandingPage from './pages/LandingPage';
-import PublicHomePage from './pages/public/PublicHomePage';
-import PublicPropertiesPage from './pages/public/PublicPropertiesPage';
-import HowItWorksPage from './pages/public/HowItWorksPage';
-import FeaturesPage from './pages/public/FeaturesPage';
-import ForTenantsPage from './pages/public/ForTenantsPage';
-import ForManagersPage from './pages/public/ForManagersPage';
-import ResetPasswordPage from './pages/ResetPasswordPage';
-import VerifyEmailPage from './pages/VerifyEmailPage';
-import MessagesPage from './pages/MessagesPage';
-import MyLeasePage from './pages/MyLeasePage';
-import PayNowPage from './pages/PayNowPage';
-import BrowsePropertiesPage from './pages/BrowsePropertiesPage';
-import PropertyDetailsPage from './pages/PropertyDetailsPage';
-import ManagerPropertyDetailsPage from './pages/ManagerPropertyDetailsPage';
-import BookingStatusPage from './pages/BookingStatusPage';
-import SavedPropertiesPage from './pages/SavedPropertiesPage';
-import ComparePropertiesPage from './pages/ComparePropertiesPage';
-import ReviewsPage from './pages/ReviewsPage';
-import SettingsPage from './pages/SettingsPage';
-import LeaseDecisionPage from './pages/LeaseDecisionPage';
-import LeaseRenewalPage from './pages/LeaseRenewalPage';
-import MoveOutPage from './pages/MoveOutPage';
-import ExitFeedbackPage from './pages/ExitFeedbackPage';
-import InspectionPage from './pages/InspectionPage';
-import DepositSettlementPage from './pages/DepositSettlementPage';
-import LeaseHistoryPage from './pages/LeaseHistoryPage';
-import RenewalHistoryPage from './pages/RenewalHistoryPage';
-import ManagerCampaignDashboardPage from './pages/ManagerCampaignDashboardPage';
-import NotificationCenterPage from './pages/NotificationCenterPage';
-import TechniciansPage from './pages/TechniciansPage';
-import WorkforceSchedulingPage from './pages/WorkforceSchedulingPage';
-import ActivateAccountPage from './pages/ActivateAccountPage';
-import PublicPropertyVerificationPage from './pages/public/PublicPropertyVerificationPage';
-import VerificationComponentGallery from './pages/internal/VerificationComponentGallery';
-import ManagerNegotiationsPage from './pages/manager/ManagerNegotiationsPage';
-import TenantNegotiationsPage from './pages/tenant/TenantNegotiationsPage';
+const LoginPage = lazy(() => import('./pages/LoginPage'));
+const RegisterPage = lazy(() => import('./pages/RegisterPage'));
+const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const TenantsPage = lazy(() => import('./pages/TenantsPage'));
+const PropertiesPage = lazy(() => import('./pages/PropertiesPage'));
+const LeasesPage = lazy(() => import('./pages/LeasesPage'));
+const PaymentsPage = lazy(() => import('./pages/PaymentsPage'));
+const BillsPage = lazy(() => import('./pages/BillsPage'));
+const UsersPage = lazy(() => import('./pages/UsersPage'));
+const ProfilePage = lazy(() => import('./pages/ProfilePage'));
+const MaintenancePage = lazy(() => import('./pages/MaintenancePage'));
+const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage'));
+const PublicHomePage = lazy(() => import('./pages/public/PublicHomePage'));
+const PublicPropertiesPage = lazy(() => import('./pages/public/PublicPropertiesPage'));
+const HowItWorksPage = lazy(() => import('./pages/public/HowItWorksPage'));
+const FeaturesPage = lazy(() => import('./pages/public/FeaturesPage'));
+const ForTenantsPage = lazy(() => import('./pages/public/ForTenantsPage'));
+const ForManagersPage = lazy(() => import('./pages/public/ForManagersPage'));
+const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
+const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage'));
+const MessagesPage = lazy(() => import('./pages/MessagesPage'));
+const MyLeasePage = lazy(() => import('./pages/MyLeasePage'));
+const PayNowPage = lazy(() => import('./pages/PayNowPage'));
+const BrowsePropertiesPage = lazy(() => import('./pages/BrowsePropertiesPage'));
+const PropertyDetailsPage = lazy(() => import('./pages/PropertyDetailsPage'));
+const ManagerPropertyDetailsPage = lazy(() => import('./pages/ManagerPropertyDetailsPage'));
+const BookingStatusPage = lazy(() => import('./pages/BookingStatusPage'));
+const SavedPropertiesPage = lazy(() => import('./pages/SavedPropertiesPage'));
+const ComparePropertiesPage = lazy(() => import('./pages/ComparePropertiesPage'));
+const ReviewsPage = lazy(() => import('./pages/ReviewsPage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const LeaseDecisionPage = lazy(() => import('./pages/LeaseDecisionPage'));
+const LeaseRenewalPage = lazy(() => import('./pages/LeaseRenewalPage'));
+const MoveOutPage = lazy(() => import('./pages/MoveOutPage'));
+const ExitFeedbackPage = lazy(() => import('./pages/ExitFeedbackPage'));
+const InspectionPage = lazy(() => import('./pages/InspectionPage'));
+const DepositSettlementPage = lazy(() => import('./pages/DepositSettlementPage'));
+const LeaseHistoryPage = lazy(() => import('./pages/LeaseHistoryPage'));
+const RenewalHistoryPage = lazy(() => import('./pages/RenewalHistoryPage'));
+const ManagerCampaignDashboardPage = lazy(() => import('./pages/ManagerCampaignDashboardPage'));
+const NotificationCenterPage = lazy(() => import('./pages/NotificationCenterPage'));
+const TechniciansPage = lazy(() => import('./pages/TechniciansPage'));
+const WorkforceSchedulingPage = lazy(() => import('./pages/WorkforceSchedulingPage'));
+const ActivateAccountPage = lazy(() => import('./pages/ActivateAccountPage'));
+const PublicPropertyVerificationPage = lazy(() => import('./pages/public/PublicPropertyVerificationPage'));
+const VerificationComponentGallery = lazy(() => import('./pages/internal/VerificationComponentGallery'));
+const ManagerNegotiationsPage = lazy(() => import('./pages/manager/ManagerNegotiationsPage'));
+const TenantNegotiationsPage = lazy(() => import('./pages/tenant/TenantNegotiationsPage'));
 
 // Subscription Pages
-import TenantSubscriptionPage from './pages/tenant/subscription/TenantSubscriptionPage';
-import ManagerSubscriptionPage from './pages/manager/subscription/ManagerSubscriptionPage';
-import AdminSubscriptionPage from './pages/admin/AdminSubscriptionPage';
+const TenantSubscriptionPage = lazy(() => import('./pages/tenant/subscription/TenantSubscriptionPage'));
+const ManagerSubscriptionPage = lazy(() => import('./pages/manager/subscription/ManagerSubscriptionPage'));
+const AdminSubscriptionPage = lazy(() => import('./pages/admin/AdminSubscriptionPage'));
 
 
 // Manager Verification Portal Pages
-import ManagerVerificationPage from './pages/manager/ManagerVerificationPage';
-import ManagerVerificationWizard from './pages/manager/ManagerVerificationWizard';
-import ManagerVerificationDocuments from './pages/manager/ManagerVerificationDocuments';
-import ManagerVerificationTimeline from './pages/manager/ManagerVerificationTimeline';
-import ManagerTrustScorePage from './pages/manager/ManagerTrustScorePage';
+const ManagerVerificationPage = lazy(() => import('./pages/manager/ManagerVerificationPage'));
+const ManagerVerificationWizard = lazy(() => import('./pages/manager/ManagerVerificationWizard'));
+const ManagerVerificationDocuments = lazy(() => import('./pages/manager/ManagerVerificationDocuments'));
+const ManagerVerificationTimeline = lazy(() => import('./pages/manager/ManagerVerificationTimeline'));
+const ManagerTrustScorePage = lazy(() => import('./pages/manager/ManagerTrustScorePage'));
 
 // Tenant Verification Portal Pages
-import TenantVerificationPage from './pages/tenant/TenantVerificationPage';
-import TenantVerificationWizard from './pages/tenant/TenantVerificationWizard';
-import TenantVerificationDocuments from './pages/tenant/TenantVerificationDocuments';
-import TenantVerificationTimeline from './pages/tenant/TenantVerificationTimeline';
-import TenantTrustScorePage from './pages/tenant/TenantTrustScorePage';
+const TenantVerificationPage = lazy(() => import('./pages/tenant/TenantVerificationPage'));
+const TenantVerificationWizard = lazy(() => import('./pages/tenant/TenantVerificationWizard'));
+const TenantVerificationDocuments = lazy(() => import('./pages/tenant/TenantVerificationDocuments'));
+const TenantVerificationTimeline = lazy(() => import('./pages/tenant/TenantVerificationTimeline'));
+const TenantTrustScorePage = lazy(() => import('./pages/tenant/TenantTrustScorePage'));
 
 // Property Verification Portal Pages
-import PropertyVerificationPage from './pages/property/PropertyVerificationPage';
-import PropertyVerificationWizard from './pages/property/PropertyVerificationWizard';
-import PropertyVerificationDocuments from './pages/property/PropertyVerificationDocuments';
-import PropertyVerificationTimeline from './pages/property/PropertyVerificationTimeline';
-import PropertyTrustScorePage from './pages/property/PropertyTrustScorePage';
+const PropertyVerificationPage = lazy(() => import('./pages/property/PropertyVerificationPage'));
+const PropertyVerificationWizard = lazy(() => import('./pages/property/PropertyVerificationWizard'));
+const PropertyVerificationDocuments = lazy(() => import('./pages/property/PropertyVerificationDocuments'));
+const PropertyVerificationTimeline = lazy(() => import('./pages/property/PropertyVerificationTimeline'));
+const PropertyTrustScorePage = lazy(() => import('./pages/property/PropertyTrustScorePage'));
 
 // Technician Verification Portal Pages
-import TechnicianVerificationPage from './pages/technician/TechnicianVerificationPage';
-import TechnicianVerificationWizard from './pages/technician/TechnicianVerificationWizard';
-import TechnicianVerificationDocuments from './pages/technician/TechnicianVerificationDocuments';
-import TechnicianVerificationTimeline from './pages/technician/TechnicianVerificationTimeline';
-import TechnicianTrustScorePage from './pages/technician/TechnicianTrustScorePage';
+const TechnicianVerificationPage = lazy(() => import('./pages/technician/TechnicianVerificationPage'));
+const TechnicianVerificationWizard = lazy(() => import('./pages/technician/TechnicianVerificationWizard'));
+const TechnicianVerificationDocuments = lazy(() => import('./pages/technician/TechnicianVerificationDocuments'));
+const TechnicianVerificationTimeline = lazy(() => import('./pages/technician/TechnicianVerificationTimeline'));
+const TechnicianTrustScorePage = lazy(() => import('./pages/technician/TechnicianTrustScorePage'));
 
 // Admin Verification Center Pages
-import AdminVerificationDashboard from './pages/admin/verification/AdminVerificationDashboard';
-import AdminVerificationQueue from './pages/admin/verification/AdminVerificationQueue';
-import AdminVerificationDetails from './pages/admin/verification/AdminVerificationDetails';
-import AdminVerificationAnalytics from './pages/admin/verification/AdminVerificationAnalytics';
-import AdminVerificationSettings from './pages/admin/verification/AdminVerificationSettings';
-import AdminVerificationAudit from './pages/admin/verification/AdminVerificationAudit';
+const AdminVerificationDashboard = lazy(() => import('./pages/admin/verification/AdminVerificationDashboard'));
+const AdminVerificationQueue = lazy(() => import('./pages/admin/verification/AdminVerificationQueue'));
+const AdminVerificationDetails = lazy(() => import('./pages/admin/verification/AdminVerificationDetails'));
+const AdminVerificationAnalytics = lazy(() => import('./pages/admin/verification/AdminVerificationAnalytics'));
+const AdminVerificationSettings = lazy(() => import('./pages/admin/verification/AdminVerificationSettings'));
+const AdminVerificationAudit = lazy(() => import('./pages/admin/verification/AdminVerificationAudit'));
 
 // Admin Property Inspection Workspace
-import AdminPropertyInspection from './pages/admin/property/AdminPropertyInspection';
-import AdminMaintenanceCommandCenter from './pages/admin/maintenance/AdminMaintenanceCommandCenter';
+const AdminPropertyInspection = lazy(() => import('./pages/admin/property/AdminPropertyInspection'));
+const AdminMaintenanceCommandCenter = lazy(() => import('./pages/admin/maintenance/AdminMaintenanceCommandCenter'));
 
 // Admin People & Workforce Spatial Command Center
-import AdminPeopleCommandCenter from './pages/admin/people/AdminPeopleCommandCenter';
-import AdminTenantDirectory from './pages/admin/people/tenants/AdminTenantDirectory';
-import AdminTenantProfile from './pages/admin/people/tenants/AdminTenantProfile';
-import AdminManagerDirectory from './pages/admin/people/managers/AdminManagerDirectory';
-import AdminManagerProfile from './pages/admin/people/managers/AdminManagerProfile';
-import AdminTechnicianDirectory from './pages/admin/people/technicians/AdminTechnicianDirectory';
-import AdminTechnicianProfile from './pages/admin/people/technicians/AdminTechnicianProfile';
+const AdminPeopleCommandCenter = lazy(() => import('./pages/admin/people/AdminPeopleCommandCenter'));
+const AdminTenantDirectory = lazy(() => import('./pages/admin/people/tenants/AdminTenantDirectory'));
+const AdminTenantProfile = lazy(() => import('./pages/admin/people/tenants/AdminTenantProfile'));
+const AdminManagerDirectory = lazy(() => import('./pages/admin/people/managers/AdminManagerDirectory'));
+const AdminManagerProfile = lazy(() => import('./pages/admin/people/managers/AdminManagerProfile'));
+const AdminTechnicianDirectory = lazy(() => import('./pages/admin/people/technicians/AdminTechnicianDirectory'));
+const AdminTechnicianProfile = lazy(() => import('./pages/admin/people/technicians/AdminTechnicianProfile'));
 
 // Technician Portal Pages & Layout
-import TechnicianLayout from './layouts/TechnicianLayout';
-import TechnicianDashboard from './pages/dashboards/TechnicianDashboard';
-import TechnicianJobsPage from './pages/TechnicianJobsPage';
-import TechnicianJobDetailPage from './pages/TechnicianJobDetailPage';
-import TechnicianSchedulePage from './pages/TechnicianSchedulePage';
-import TechnicianProfilePage from './pages/TechnicianProfilePage';
-import QRScannerPage from './pages/QRScannerPage';
+const TechnicianDashboard = lazy(() => import('./pages/dashboards/TechnicianDashboard'));
+const TechnicianJobsPage = lazy(() => import('./pages/TechnicianJobsPage'));
+const TechnicianJobDetailPage = lazy(() => import('./pages/TechnicianJobDetailPage'));
+const TechnicianSchedulePage = lazy(() => import('./pages/TechnicianSchedulePage'));
+const TechnicianProfilePage = lazy(() => import('./pages/TechnicianProfilePage'));
+const QRScannerPage = lazy(() => import('./pages/QRScannerPage'));
 
 // Layouts
 import DashboardLayout from './layouts/DashboardLayout';
@@ -253,7 +252,8 @@ function App() {
               <TrailingSlashNormalizer />
               <PaymentRedirectHandler />
               <ErrorBoundary>
-              <Routes>
+              <Suspense fallback={<LoadingSpinner fullScreen />}>
+                <Routes>
                 {/* Public Marketing & Discovery Website */}
                 <Route path="/" element={<PublicHomePage />} />
                 <Route path="/properties" element={<PropertiesRouter />} />
@@ -393,6 +393,7 @@ function App() {
                 {/* Catch-all fallback */}
                 <Route path="*" element={<Navigate to="/dashboard" replace />} />
               </Routes>
+                </Suspense>
               </ErrorBoundary>
             </ChatProvider>
           </VerificationProvider>
