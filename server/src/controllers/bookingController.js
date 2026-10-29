@@ -1479,6 +1479,10 @@ export const updateBookingStatus = asyncHandler(async (req, res, next) => {
 
 // GET /api/bookings/:id
 export const getBookingById = asyncHandler(async (req, res) => {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+        throw new AppError('Booking not found', 404);
+    }
+
     const booking = await Booking.findById(req.params.id)
         .populate('property')
         .populate('user', 'firstName lastName email phone avatar')
@@ -1486,6 +1490,25 @@ export const getBookingById = asyncHandler(async (req, res) => {
         .populate('offer');
 
     if (!booking) throw new AppError('Booking not found', 404);
+
+    // Strict Authorization Guard: Requester must be the booking tenant, assigned manager/property manager/owner, or admin
+    const requesterId = (req.user?.userId || req.user?._id || req.user?.id || '').toString();
+    const bookingTenantId = (booking.user?._id || booking.user || '').toString();
+    const bookingManagerId = (booking.manager?._id || booking.manager || '').toString();
+    const propertyManagerId = (booking.property?.manager?._id || booking.property?.manager || '').toString();
+    const propertyOwnerId = (booking.property?.owner?._id || booking.property?.owner || '').toString();
+
+    const isTenant = Boolean(requesterId && bookingTenantId === requesterId);
+    const isManager = Boolean(requesterId && (
+        bookingManagerId === requesterId ||
+        propertyManagerId === requesterId ||
+        propertyOwnerId === requesterId
+    ));
+    const isAdmin = Boolean(req.user?.role === 'admin' || req.user?.role === 'super_admin' || req.user?.isSuperAdmin);
+
+    if (!isTenant && !isManager && !isAdmin) {
+        throw new AppError('Not authorized to access this booking', 403);
+    }
 
     const bookingObj = booking.toObject ? booking.toObject() : { ...booking };
 

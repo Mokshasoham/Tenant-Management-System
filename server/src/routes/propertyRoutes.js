@@ -11,6 +11,9 @@ const router = express.Router();
 router.get('/public-verify/:token', propertyController.verifyPropertyByToken);
 router.get('/verify/:token', propertyController.verifyPropertyByToken);
 
+// Authenticated Property Routes (Registered before parametric /:id routes)
+router.get('/stats', authenticate, managerOrAdmin, propertyController.getPropertyStats);
+
 // Public / Optional Auth (Landing page discovery, public search & details)
 router.get('/', optionalAuthenticate, propertyController.getAllProperties);
 router.get('/:id', optionalAuthenticate, propertyController.getPropertyById);
@@ -21,7 +24,7 @@ router.get('/:id/nearby-properties', optionalAuthenticate, propertyController.ge
 router.use(authenticate);
 
 // Authenticated Property Routes
-router.get('/stats', managerOrAdmin, propertyController.getPropertyStats);
+
 router.get('/:id/qr-pass', propertyController.getPropertyQrPass);
 router.get('/:id/navigation', propertyController.getPropertyNavigation);
 

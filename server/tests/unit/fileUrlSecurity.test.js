@@ -487,6 +487,64 @@ describe('TMS Phase C — Step 16D: File URL Security Suite', () => {
         })
       );
     });
+
+    it('3.6 resolveLegacyUploadAlias returns 403 Forbidden for unauthenticated private file access', async () => {
+      const mockFile = {
+        _id: sampleFileId,
+        filename: 'private_lease.pdf',
+        key: 'leases/private_lease.pdf',
+        category: 'leases',
+        mimeType: 'application/pdf',
+        uploader: sampleUserId,
+        save: jest.fn().mockResolvedValue(true),
+      };
+      jest.spyOn(FileMetadata, 'findOne').mockResolvedValue(mockFile);
+
+      const req = {
+        params: { category: 'leases', filename: 'private_lease.pdf' },
+        headers: {},
+        query: {},
+      };
+      const res = {
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn(),
+      };
+      const next = jest.fn();
+
+      await resolveLegacyUploadAlias(req, res, next);
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: false,
+          message: expect.stringMatching(/Forbidden: Private file access requires permission headers/i),
+        })
+      );
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('3.7 legacy uploads handler fails closed with 403 Forbidden for untracked private documents without triggering regeneration', () => {
+      const indexContent = fs.readFileSync(path.resolve(__dirname, '../../src/index.js'), 'utf8');
+
+      // Assert fail-closed check is in index.js for legacy uploads
+      expect(indexContent).toMatch(/if\s*\(!isPublicCategory\s*\|\|\s*isPrivateDocumentPrefix\)/);
+      expect(indexContent).toContain('Forbidden: Private file access requires permission headers');
+
+      // Assert on-the-fly regeneration is removed from legacy uploads
+      expect(indexContent).not.toMatch(/generateInvoicePDF/);
+      expect(indexContent).not.toMatch(/generateAndUploadLeasePDF/);
+    });
+
+    it('3.8 legacy static middleware strictly isolates public asset categories (properties, avatars, reviews)', () => {
+      const indexContent = fs.readFileSync(path.resolve(__dirname, '../../src/index.js'), 'utf8');
+
+      // Entire uploads folder must not be mounted statically
+      expect(indexContent).not.toContain("app.use('/uploads', express.static(uploadsPath));");
+
+      // Strictly mounts public subcategories
+      expect(indexContent).toContain("const PUBLIC_UPLOAD_CATEGORIES = ['properties', 'avatars', 'reviews'];");
+      expect(indexContent).toMatch(/app\.use\(`\/uploads\/\$\{pubCat\}`, express\.static\(pubPath\)\);/);
+    });
   });
 
   // =========================================================================
