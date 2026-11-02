@@ -73,9 +73,58 @@ import logger from './logger.js';
 
 
 
+// State tracking for TMS core cron jobs
+const tmsCronTasks = new Set();
+const activeCronExecutions = new Set();
+let isShuttingDown = false;
+
+export const isCronShuttingDown = () => isShuttingDown;
+export const setCronShuttingDown = (val) => { isShuttingDown = Boolean(val); };
+
+/**
+ * Wrap a cron callback with execution tracking and graceful shutdown protection.
+ */
+export function wrapTrackedCronCallback(jobName, callback) {
+    return async (...args) => {
+        if (isShuttingDown) {
+            logger.info(`[CRON] Skipping ${jobName} execution because scheduler is shutting down.`);
+            return;
+        }
+        let execPromise;
+        try {
+            execPromise = Promise.resolve().then(() => callback(...args));
+            activeCronExecutions.add(execPromise);
+            await execPromise;
+        } catch (err) {
+            logger.error(`[CRON ERROR] Unhandled exception in ${jobName}: ${err.message}`);
+        } finally {
+            if (execPromise) {
+                activeCronExecutions.delete(execPromise);
+            }
+        }
+    };
+}
+
+/**
+ * Register a TMS core cron task and track its handle.
+ */
+export function scheduleCoreTask(expression, jobName, callback) {
+    const task = cron.schedule(expression, wrapTrackedCronCallback(jobName, callback));
+    if (task) {
+        tmsCronTasks.add(task);
+    }
+    return task;
+}
+
 export const startCronJobs = () => {
+    if (tmsCronTasks.size > 0) {
+        logger.warn('[CRON] Core cron jobs already started. Skipping duplicate registration.');
+        return Array.from(tmsCronTasks);
+    }
+    isShuttingDown = false;
+
     // Run exactly at minute 0 of every hour
-    cron.schedule('0 * * * *', async () => {
+    scheduleCoreTask('0 * * * *', 'Hourly Booking Expiration Check', async () => {
         logger.info('[CRON] Initializing precise hourly active-booking expiration check...');
         try {
             // Compute the exact threshold for 48 hours ago
@@ -104,6 +153,10 @@ export const startCronJobs = () => {
                 logger.debug('[CRON] No stagnant bookings detected. Sleeping.');
             } else {
                 for (const booking of expiredBookings) {
+                    if (isShuttingDown) {
+                        logger.info('[CRON] Booking expiration sweep halted at safe boundary due to shutdown.');
+                        break;
+                    }
                     logger.info(`[CRON] Executing TTL Expiration protocol on stagnant booking: ${booking._id}`);
                     
                     // Formally cancel the legal holding
@@ -141,7 +194,7 @@ export const startCronJobs = () => {
     });
 
     // Run every midnight to check for overdue bills and apply late fees
-    cron.schedule('0 0 * * *', async () => {
+    scheduleCoreTask('0 0 * * *', 'Daily Late Fee Assessment Sweep', async () => {
         logger.info('[CRON] Initializing Daily Late Fee assessment sweep...');
         try {
             const Bill = (await import('../models/Bill.js')).default;
@@ -155,6 +208,10 @@ export const startCronJobs = () => {
             }).populate('property').populate('tenant');
 
             for (const bill of overdueBills) {
+                if (isShuttingDown) {
+                    logger.info('[CRON] Late fee assessment sweep halted at safe boundary due to shutdown.');
+                    break;
+                }
                 // Check if grace period is active
                 const graceLimit = new Date(bill.dueDate);
                 graceLimit.setDate(graceLimit.getDate() + (bill.gracePeriodDays || 0));
@@ -219,7 +276,7 @@ export const startCronJobs = () => {
     });
 
     // Run every midnight to generate Rent Bills automatically
-    cron.schedule('0 0 * * *', async () => {
+    scheduleCoreTask('0 0 * * *', 'Daily Rent Bill Generation Sweep', async () => {
         logger.info('[CRON] Initializing Daily Rent Bill Generation sweep...');
         try {
             const activeLeases = await Lease.find({ status: 'active' }).populate('tenant property');
@@ -325,7 +382,7 @@ export const startCronJobs = () => {
     });
 
     // Run every midnight to check for upcoming rent due dates and send reminders
-    cron.schedule('0 0 * * *', async () => {
+    scheduleCoreTask('0 0 * * *', 'Daily Payment Reminder Sweep', async () => {
         logger.info('[CRON] Initializing Daily Payment Reminder sweep...');
         try {
             const Bill = (await import('../models/Bill.js')).default;
@@ -336,6 +393,10 @@ export const startCronJobs = () => {
             }).populate('property').populate('tenant');
 
             for (const bill of activeBills) {
+                if (isShuttingDown) {
+                    logger.info('[CRON] Payment reminder sweep halted at safe boundary due to shutdown.');
+                    break;
+                }
                 if (!bill.tenant) continue;
                 const tenantUser = await User.findOne({ email: bill.tenant.email });
                 if (!tenantUser) continue;
@@ -398,7 +459,7 @@ export const startCronJobs = () => {
 
 
     // Sweep every 5 minutes for pending leases whose start date has arrived to activate them
-    cron.schedule('*/5 * * * *', async () => {
+    scheduleCoreTask('*/5 * * * *', '5-Minute Lease Activation Sweep', async () => {
         logger.info('[CRON] Initializing precise 5-minute Lease Activation check sweep...');
         try {
             const now = new Date();
@@ -500,7 +561,7 @@ export const startCronJobs = () => {
     });
 
     // Daily sweep for Lease Expiry Reminders and Rollover/Activation
-    cron.schedule('0 0 * * *', async () => {
+    scheduleCoreTask('0 0 * * *', 'Daily Lease Expiry and Rollover Sweep', async () => {
         logger.info('[CRON] Initializing daily Lease Expiry and Rollover sweep...');
         try {
             const now = new Date();
@@ -605,7 +666,7 @@ export const startCronJobs = () => {
     });
 
     // Run every midnight to perform Verification Retention & Reconciliation Maintenance
-    cron.schedule('0 0 * * *', async () => {
+    scheduleCoreTask('0 0 * * *', 'Daily Verification Maintenance Sweep', async () => {
         logger.info('[CRON] Initializing Daily Verification Maintenance & Retention Purge sweep...');
         try {
             const result = await verificationService.runVerificationMaintenanceJobs();
@@ -620,7 +681,7 @@ export const startCronJobs = () => {
     });
 
     // Run every midnight to execute scheduled Auto-Pay rent payments
-    cron.schedule('0 0 * * *', async () => {
+    scheduleCoreTask('0 0 * * *', 'Daily Auto-Pay Rent Payments Sweep', async () => {
         try {
             const { processDueAutoPayments } = await import('../controllers/autoPayController.js');
             await processDueAutoPayments();
@@ -630,7 +691,7 @@ export const startCronJobs = () => {
     });
 
     // Daily sweep to send automated feedback reminder notifications for active leases
-    cron.schedule('0 0 * * *', async () => {
+    scheduleCoreTask('0 0 * * *', 'Daily Feedback Reminder Sweep', async () => {
         logger.info('[CRON] Initializing Daily Feedback Reminder sweep...');
         try {
             await sendFeedbackReminders();
@@ -638,6 +699,58 @@ export const startCronJobs = () => {
             logger.error(`[CRON ERROR] Feedback Reminder daemon exception: ${error.message}`);
         }
     });
+
+    return Array.from(tmsCronTasks);
+};
+
+/**
+ * Stop and deregister TMS-owned core cron tasks and await active in-flight executions.
+ * Safe to call idempotently.
+ *
+ * @param {Map|Array|null} [tasksOverride] Optional tasks collection for testing overrides
+ * @returns {Promise<number>} Count of tasks stopped
+ */
+export const stopCoreCronJobs = async (tasksOverride = null) => {
+    isShuttingDown = true;
+    let stoppedCount = 0;
+
+    const tasksToStop = tasksOverride
+        ? (tasksOverride instanceof Map
+            ? Array.from(tasksOverride.values())
+            : Array.isArray(tasksOverride)
+                ? tasksOverride
+                : (typeof tasksOverride.values === 'function' ? Array.from(tasksOverride.values()) : []))
+        : Array.from(tmsCronTasks);
+
+    for (const task of tasksToStop) {
+        if (!task) continue;
+        try {
+            if (typeof task.stop === 'function') task.stop();
+            if (typeof task.destroy === 'function') task.destroy();
+            stoppedCount++;
+        } catch (taskErr) {
+            logger.warn(`[CRON] Warning while stopping individual task: ${taskErr.message}`);
+        }
+    }
+
+    if (!tasksOverride) {
+        tmsCronTasks.clear();
+    }
+
+    if (activeCronExecutions.size > 0) {
+        logger.info(`[CRON] Awaiting ${activeCronExecutions.size} active cron execution(s)...`);
+        await Promise.allSettled(Array.from(activeCronExecutions));
+    }
+
+    return stoppedCount;
+};
+
+export const getTmsCronTasks = () => Array.from(tmsCronTasks);
+export const getActiveCronExecutions = () => Array.from(activeCronExecutions);
+export const resetTmsCronState = () => {
+    tmsCronTasks.clear();
+    activeCronExecutions.clear();
+    isShuttingDown = false;
 };
 
 /**
@@ -659,6 +772,10 @@ export async function sendFeedbackReminders(now = new Date()) {
         stats.scanned = activeLeases.length;
 
         for (const lease of activeLeases) {
+            if (isShuttingDown) {
+                logger.info('[CRON] Feedback reminder sweep halted at safe lease boundary due to shutdown.');
+                break;
+            }
             try {
                 if (lease.status !== 'active') {
                     stats.skipped++;

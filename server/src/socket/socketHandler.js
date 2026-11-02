@@ -293,4 +293,44 @@ const socketHandler = (server) => {
     return io;
 };
 
+/**
+ * Cleanly shutdown Socket.IO server instance by disconnecting client sockets
+ * and closing the engine.
+ *
+ * @param {object} ioInstance - The active Socket.IO server instance
+ * @param {object} [customLogger] - Optional logger override
+ */
+export const closeSocketServer = async (ioInstance, customLogger = null) => {
+    if (!ioInstance) return;
+    const log = customLogger || logger;
+    log.info('[Socket] Initiating clean Socket.IO shutdown...');
+    try {
+        if (typeof ioInstance.disconnectSockets === 'function') {
+            ioInstance.disconnectSockets(true);
+        }
+        if (typeof ioInstance.close === 'function') {
+            await new Promise((resolve, reject) => {
+                try {
+                    ioInstance.close((err) => {
+                        if (err && err.code !== 'ERR_SERVER_NOT_RUNNING') {
+                            log.warn('[Socket] Warning during socket server close: ' + err.message);
+                        }
+                        resolve();
+                    });
+                } catch (closeErr) {
+                    if (closeErr && closeErr.code === 'ERR_SERVER_NOT_RUNNING') {
+                        resolve();
+                    } else {
+                        reject(closeErr);
+                    }
+                }
+            });
+        }
+        log.info('[Socket] Socket.IO server closed cleanly.');
+    } catch (err) {
+        log.error('[Socket] Error closing Socket.IO server: ' + err.message);
+        throw err;
+    }
+};
+
 export default socketHandler;

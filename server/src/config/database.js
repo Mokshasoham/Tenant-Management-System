@@ -2,9 +2,22 @@ import mongoose from 'mongoose';
 import config from './config.js';
 import logger from '../utils/logger.js';
 
+/**
+ * Strips user credentials (username, password, auth tokens) from connection strings and error messages.
+ * Matches mongodb:// and mongodb+srv:// connection schemes containing user credentials before '@'.
+ *
+ * @param {string|Error} err - The error object or string to sanitize
+ * @returns {string} Sanitized string with credentials redacted
+ */
+export const sanitizeErrorMessage = (err) => {
+  if (!err) return '';
+  const message = typeof err === 'string' ? err : (err.message || String(err));
+  return message.replace(/(mongodb(?:\+srv)?:\/\/)[^/\s'"]*@/gi, '$1***:***@');
+};
+
 const connectDB = async () => {
   try {
-    logger.info(`Connecting to MongoDB at ${config.MONGODB_URI}...`);
+    logger.info('Connecting to MongoDB...');
 
     await mongoose.connect(config.MONGODB_URI, {
       useNewUrlParser: true,
@@ -21,7 +34,7 @@ const connectDB = async () => {
         await verifyClusterTransactionCapability(mongoose);
         logger.info('Production MongoDB Replica Set transaction capability verified successfully (write, read, commit, and cleanup verified).');
       } catch (err) {
-        logger.error(`CRITICAL: Production MongoDB transaction-support probe failed: ${err.message}. A MongoDB Replica Set is strictly required in production. Refusing startup.`);
+        logger.error(`CRITICAL: Production MongoDB transaction-support probe failed: ${sanitizeErrorMessage(err)}. A MongoDB Replica Set is strictly required in production. Refusing startup.`);
         process.exit(1);
       }
     }
@@ -32,12 +45,12 @@ const connectDB = async () => {
     });
 
     mongoose.connection.on('error', (err) => {
-      logger.error('MongoDB connection error:', err);
+      logger.error('MongoDB connection error:', sanitizeErrorMessage(err));
     });
 
     return mongoose;
   } catch (err) {
-    logger.error('MongoDB connection failed:', err.message);
+    logger.error('MongoDB connection failed:', sanitizeErrorMessage(err));
     process.exit(1);
   }
 };

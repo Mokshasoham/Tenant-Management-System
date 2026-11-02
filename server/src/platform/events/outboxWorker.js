@@ -18,7 +18,7 @@ const MAX_ATTEMPTS = 5;
  * @param {number} [batchSize=20] - Max events to process in one batch
  * @returns {Promise<{ processed: number, published: number, failed: number }>}
  */
-export const processOutboxBatch = async (batchSize = 20) => {
+export const processOutboxBatch = async (batchSize = 20, shouldStopFn = null) => {
   const now = new Date();
 
   // Find candidate pending or failed events ready for retry
@@ -37,6 +37,11 @@ export const processOutboxBatch = async (batchSize = 20) => {
   let failedCount = 0;
 
   for (const doc of candidateEvents) {
+    if (typeof shouldStopFn === 'function' && shouldStopFn()) {
+      logger.info('[OutboxWorker] Shutdown requested: stopping further batch items at safe boundary.');
+      break;
+    }
+
     // Atomically transition status to processing
     const claimed = await OutboxEvent.findOneAndUpdate(
       { _id: doc._id, status: { $in: ['pending', 'failed'] } },
@@ -115,10 +120,11 @@ export class OutboxWorker {
     this.batchSize = options.batchSize || 50;
     this.timerHandle = null;
     this.isRunning = false;
+    this.activeBatchPromise = null;
   }
 
   async processBatch(limit = this.batchSize) {
-    return await processOutboxBatch(limit);
+    return await processOutboxBatch(limit, () => !this.isRunning);
   }
 
   async start() {
@@ -127,28 +133,43 @@ export class OutboxWorker {
 
     // Process pending outbox events immediately upon startup
     try {
-      await this.processBatch();
+      this.activeBatchPromise = this.processBatch();
+      await this.activeBatchPromise;
     } catch (err) {
       logger.error('[OutboxWorker] Initial outbox batch processing error:', err.message);
+    } finally {
+      this.activeBatchPromise = null;
     }
 
+    if (!this.isRunning) return;
+
     this.timerHandle = setInterval(async () => {
+      if (!this.isRunning) return;
       try {
-        await this.processBatch();
+        this.activeBatchPromise = this.processBatch();
+        await this.activeBatchPromise;
       } catch (err) {
         logger.error('[OutboxWorker] Unhandled error during outbox batch processing:', err.message);
+      } finally {
+        this.activeBatchPromise = null;
       }
     }, this.intervalMs);
     logger.info(`[OutboxWorker] Started background outbox worker (interval: ${this.intervalMs}ms).`);
   }
 
-  stop() {
-    if (!this.isRunning) return;
+  async stop() {
+    this.isRunning = false;
     if (this.timerHandle) {
       clearInterval(this.timerHandle);
       this.timerHandle = null;
     }
-    this.isRunning = false;
+    if (this.activeBatchPromise) {
+      try {
+        await this.activeBatchPromise;
+      } catch (err) {
+        logger.error('[OutboxWorker] Error awaiting active batch during stop:', err);
+      }
+    }
     logger.info('[OutboxWorker] Stopped outbox worker.');
   }
 }

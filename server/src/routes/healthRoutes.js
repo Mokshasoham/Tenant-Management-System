@@ -4,37 +4,47 @@ import container from '../platform/container.js';
 import schedulerRegistry from '../platform/scheduler/SchedulerRegistry.js';
 import { PLATFORM_VERSION, APPLICATION_VERSION, NODE_VERSION, GIT_COMMIT, BUILD_TIME, ENVIRONMENT } from '../platform/version.js';
 import getVerificationHealthDiagnostics from '../platform/security/verificationHealthDiagnostic.js';
+import { sanitizeErrorMessage } from '../config/database.js';
+import logger from '../utils/logger.js';
 
 const router = express.Router();
 
-const getDBHealth = async () => {
+export const getDBHealth = async () => {
   const dbStart = Date.now();
+  const readyState = mongoose.connection.readyState;
+  const readyStates = {
+    0: 'disconnected',
+    1: 'connected',
+    2: 'connecting',
+    3: 'disconnecting',
+  };
+  const stateDescription = readyStates[readyState] || 'unknown';
+
   try {
-    if (mongoose.connection.readyState === 1) {
-      await mongoose.connection.db.admin().ping();
+    if (readyState === 1) {
+      if (mongoose.connection.db && typeof mongoose.connection.db.admin === 'function') {
+        await mongoose.connection.db.admin().ping();
+      }
       const latency = Date.now() - dbStart;
       return {
         status: 'UP',
         latencyMs: latency,
         lastChecked: new Date().toISOString(),
-        version: mongoose.version,
-        details: { databaseName: mongoose.connection.name }
       };
     }
-    throw new Error('Database disconnected.');
+    throw new Error(`Database is not ready: ${stateDescription} (state: ${readyState})`);
   } catch (err) {
+    logger.warn(`[Health/Readiness] Database check failed: ${sanitizeErrorMessage(err)}`);
     return {
       status: 'DOWN',
       latencyMs: Date.now() - dbStart,
       lastChecked: new Date().toISOString(),
-      version: mongoose.version,
-      details: { error: err.message }
     };
   }
 };
 
 // 1. /live endpoint - Is the process alive? No connections queried. Always 200 OK.
-router.get('/live', (req, res) => {
+export const handleLiveness = (req, res) => {
   res.status(200).json({
     status: 'UP',
     platformVersion: PLATFORM_VERSION,
@@ -45,10 +55,36 @@ router.get('/live', (req, res) => {
     environment: ENVIRONMENT,
     uptimeSec: process.uptime()
   });
-});
+};
+
+router.get(['/live', '/api/live'], handleLiveness);
+
+// Shutdown state tracking for graceful traffic draining
+let isShuttingDown = false;
+
+export const setShuttingDown = (val = true) => {
+  isShuttingDown = Boolean(val);
+};
+
+export const getShuttingDown = () => isShuttingDown;
 
 // 2. /ready endpoint - Verifies external integrations are available
-router.get('/ready', async (req, res) => {
+export const handleReadiness = async (req, res) => {
+  if (isShuttingDown) {
+    return res.status(503).json({
+      status: 'DOWN',
+      message: 'Server is shutting down',
+      platformVersion: PLATFORM_VERSION,
+      applicationVersion: APPLICATION_VERSION,
+      uptimeSec: process.uptime(),
+      components: {
+        database: { status: 'DOWN' },
+        cache: { status: 'DOWN' },
+        storage: { status: 'DOWN' }
+      }
+    });
+  }
+
   const dbHealth = await getDBHealth();
   
   let cacheHealth = { status: 'UP', latencyMs: 0, lastChecked: new Date().toISOString(), version: PLATFORM_VERSION, details: {} };
@@ -56,14 +92,14 @@ router.get('/ready', async (req, res) => {
 
   try {
     const cache = container.resolveCache();
-    if (cache) cacheHealth = await cache.health();
+    if (cache && typeof cache.health === 'function') cacheHealth = await cache.health();
   } catch {
     cacheHealth = { status: 'DOWN', latencyMs: 0, lastChecked: new Date().toISOString(), version: PLATFORM_VERSION, details: {} };
   }
 
   try {
     const storage = container.resolveStorage();
-    if (storage) storageHealth = await storage.health();
+    if (storage && typeof storage.health === 'function') storageHealth = await storage.health();
   } catch {
     storageHealth = { status: 'DOWN', latencyMs: 0, lastChecked: new Date().toISOString(), version: PLATFORM_VERSION, details: {} };
   }
@@ -78,14 +114,16 @@ router.get('/ready', async (req, res) => {
     uptimeSec: process.uptime(),
     components: {
       database: dbHealth,
-      cache: cacheHealth,
-      storage: storageHealth
+      cache: { status: cacheHealth.status === 'UP' ? 'UP' : 'DOWN' },
+      storage: { status: storageHealth.status === 'UP' ? 'UP' : 'DOWN' }
     }
   });
-});
+};
+
+router.get(['/ready', '/api/ready'], handleReadiness);
 
 // 3. /health endpoint - Full diagnostics summary
-router.get('/health', async (req, res) => {
+export const handleDiagnostics = async (req, res) => {
   const dbHealth = await getDBHealth();
   
   let cacheHealth = { status: 'UP', latencyMs: 0, lastChecked: new Date().toISOString(), version: PLATFORM_VERSION, details: {} };
@@ -95,21 +133,23 @@ router.get('/health', async (req, res) => {
 
   try {
     const cache = container.resolveCache();
-    if (cache) cacheHealth = await cache.health();
+    if (cache && typeof cache.health === 'function') cacheHealth = await cache.health();
   } catch {}
 
   try {
     const storage = container.resolveStorage();
-    if (storage) storageHealth = await storage.health();
+    if (storage && typeof storage.health === 'function') storageHealth = await storage.health();
   } catch {}
 
   try {
     const jobs = container.resolveJobs();
-    if (jobs) jobsHealth = await jobs.health();
+    if (jobs && typeof jobs.health === 'function') jobsHealth = await jobs.health();
   } catch {}
 
   try {
-    schedulersHealth = await schedulerRegistry.health();
+    if (schedulerRegistry && typeof schedulerRegistry.health === 'function') {
+      schedulersHealth = await schedulerRegistry.health();
+    }
   } catch {}
 
   const overallStatus = (dbHealth.status === 'UP' && cacheHealth.status === 'UP' && storageHealth.status === 'UP' && schedulersHealth.status === 'UP') ? 'UP' : 'DOWN';
@@ -125,13 +165,15 @@ router.get('/health', async (req, res) => {
     uptimeSec: process.uptime(),
     components: {
       database: dbHealth,
-      cache: cacheHealth,
-      storage: storageHealth,
-      jobs: jobsHealth,
-      schedulers: schedulersHealth
+      cache: { status: cacheHealth.status === 'UP' ? 'UP' : 'DOWN' },
+      storage: { status: storageHealth.status === 'UP' ? 'UP' : 'DOWN' },
+      jobs: { status: jobsHealth.status === 'UP' ? 'UP' : 'DOWN' },
+      schedulers: { status: schedulersHealth.status === 'UP' ? 'UP' : 'DOWN', count: schedulersHealth.count || 0 }
     }
   });
-});
+};
+
+router.get(['/health', '/health-check', '/api/health-check'], handleDiagnostics);
 
 // 5. Verification Health Endpoint - Phase 3.6.8 Production Readiness
 const handleVerificationHealth = (req, res) => {

@@ -18,6 +18,7 @@ export class ExportWorker {
     this.batchSize = 5;
     this.pollIntervalMs = 5000;
     this.timer = null;
+    this.currentBatchPromise = null;
   }
 
   start() {
@@ -27,19 +28,31 @@ export class ExportWorker {
     this._poll();
   }
 
-  stop() {
+  async stop() {
     this.isRunning = false;
-    if (this.timer) clearTimeout(this.timer);
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.currentBatchPromise) {
+      try {
+        await this.currentBatchPromise;
+      } catch (err) {
+        logger.error('[ExportWorker] Error awaiting active batch during stop:', err);
+      }
+    }
     logger.info('[ExportWorker] Background Export Worker stopped.');
   }
 
   async _poll() {
     if (!this.isRunning) return;
     try {
-      await this.processBatch();
+      this.currentBatchPromise = this.processBatch();
+      await this.currentBatchPromise;
     } catch (err) {
       logger.error('[ExportWorker] Processing error:', err);
     } finally {
+      this.currentBatchPromise = null;
       if (this.isRunning) {
         this.timer = setTimeout(() => this._poll(), this.pollIntervalMs);
       }
@@ -53,6 +66,10 @@ export class ExportWorker {
     logger.info(`[ExportWorker] Processing batch of ${jobs.length} export jobs...`);
 
     for (const job of jobs) {
+      if (!this.isRunning) {
+        logger.info('[ExportWorker] Shutdown requested: stopping further export jobs at safe boundary.');
+        break;
+      }
       await this.processJob(job);
     }
   }
