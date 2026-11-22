@@ -9,8 +9,11 @@ export const FILE_CATEGORIES = {
   PROPERTIES: 'properties',
   LEASES: 'leases',
   INVOICES: 'invoices',
+  MAINTENANCE: 'maintenance',
   REVIEWS: 'reviews',
   VERIFICATION: 'verification',
+  INSPECTIONS: 'inspections',
+  FEEDBACK: 'feedback',
 };
 
 export const ALLOWED_FILE_CATEGORIES = Object.values(FILE_CATEGORIES);

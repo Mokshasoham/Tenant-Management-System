@@ -36,7 +36,8 @@ export class GSTVerificationService {
     }
     const requesterId = (requesterUser.userId || requesterUser._id || requesterUser.id || '').toString();
     const isOwner = verification.entityId?.toString() === requesterId;
-    const isAdminOrManager = ['admin', 'manager'].includes(requesterUser.role);
+    const isSuper = requesterUser.role === 'super_admin' || requesterUser.isSuperAdmin === true;
+    const isAdminOrManager = isSuper || ['admin', 'manager'].includes(requesterUser.role);
 
     if (!isOwner && !isAdminOrManager) {
       throw new AppError('Forbidden: You do not have permission to access this verification record', 403);
@@ -182,7 +183,8 @@ export class GSTVerificationService {
     this.checkAccess(verification, requesterUser);
 
     const gstInfo = verification.gstVerification || {};
-    const isAdminOrManager = ['admin', 'manager'].includes(requesterUser.role);
+    const isSuper = requesterUser?.role === 'super_admin' || requesterUser?.isSuperAdmin === true;
+    const isAdminOrManager = isSuper || ['admin', 'manager'].includes(requesterUser?.role);
 
     if (!isAdminOrManager) {
       return {
@@ -197,7 +199,9 @@ export class GSTVerificationService {
   }
 
   async unlockGstVerification(verificationId, adminUser = null) {
-    if (!adminUser || adminUser.role !== 'admin') {
+    const isSuperAdmin = adminUser?.role === 'super_admin' || adminUser?.isSuperAdmin === true;
+    const isAdmin = isSuperAdmin || adminUser?.role === 'admin';
+    if (!adminUser || !isAdmin) {
       throw new AppError('Forbidden: Only administrators can unlock GSTIN verification', 403);
     }
 

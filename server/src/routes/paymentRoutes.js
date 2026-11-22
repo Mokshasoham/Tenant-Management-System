@@ -27,7 +27,7 @@ router.get('/:id/invoice', paymentController.getPaymentInvoice);
 
 // Manager/admin only
 router.post('/', managerOrAdmin, paymentController.createPayment);
-router.post('/:id/record', paymentController.recordPayment);
+router.post('/:id/record', managerOrAdmin, paymentController.recordPayment);
 router.put('/:id/status', managerOrAdmin, paymentController.updatePaymentStatus);
 
 // Offline recovery and invoice reconciliation routes

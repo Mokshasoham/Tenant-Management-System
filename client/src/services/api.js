@@ -92,7 +92,7 @@ export const leaseService = {
   getRenewalRequests: () => apiClient.get('/renewals'),
   approveRenewal: (id) => apiClient.put(`/renewals/${id}/approve`),
   rejectRenewal: (id, rejectionReason) => apiClient.put(`/renewals/${id}/reject`, { rejectionReason }),
-  getMoveOutRequests: () => apiClient.get('/leases/move-outs'),
+  getMoveOutRequests: (params) => apiClient.get('/leases/move-outs', { params }),
   scheduleInspection: (data) => apiClient.post('/inspection', data),
   completeInspection: (id, data) => apiClient.put(`/inspection/${id}`, data),
   processDepositRefund: (data) => apiClient.post('/deposit/refund', data),
@@ -147,14 +147,14 @@ export const billService = {
 
 export const messageService = {
   sendMessage: (data) => apiClient.post('/messages', data),
-  getConversations: () => apiClient.get('/messages/conversations'),
+  getConversations: (params) => apiClient.get('/messages/conversations', { params }),
   getAvailableUsers: () => apiClient.get('/messages/available-users'),
-  getMessages: (otherUserId) => apiClient.get(`/messages/${otherUserId}`),
+  getMessages: (otherUserId, params) => apiClient.get(`/messages/${otherUserId}`, { params }),
   markAsRead: (senderId) => apiClient.put(`/messages/read/${senderId}`),
   uploadAttachment: (formData) => apiClient.post('/messages/upload', formData, {
     headers: { 'Content-Type': 'multipart/form-data' }
   }),
-  searchMessages: (query) => apiClient.get('/messages/search', { params: { query } }),
+  searchMessages: (query, params = {}) => apiClient.get('/messages/search', { params: { query, ...params } }),
   deleteMessage: (messageId) => apiClient.delete(`/messages/${messageId}`),
 };
 
@@ -257,8 +257,8 @@ export const analyticsService = {
 
 export const bookingService = {
   requestBooking: (data) => apiClient.post('/bookings/request', data),
-  getMyBookings: () => apiClient.get('/bookings/my'),
-  getManagerBookings: () => apiClient.get('/bookings/manager'),
+  getMyBookings: (params) => apiClient.get('/bookings/my', { params }),
+  getManagerBookings: (params) => apiClient.get('/bookings/manager', { params }),
   getBookingById: (id) => apiClient.get(`/bookings/${id}`),
   updateBookingStatus: (id, data) => apiClient.put(`/bookings/${id}/status`, data),
   cancelBooking: (id, data) => apiClient.post('/bookings/' + id + '/cancel', data),
@@ -275,7 +275,7 @@ export const bookingService = {
 };
 
 export const reviewService = {
-  getPropertyReviews: (propertyId) => apiClient.get(`/reviews/property/${propertyId}`),
+  getPropertyReviews: (propertyId, params) => apiClient.get(`/reviews/property/${propertyId}`, { params }),
   createReview: (data) => apiClient.post('/reviews', data),
   updateReview: (id, data) => apiClient.put(`/reviews/${id}`, data),
   deleteReview: (id) => apiClient.delete(`/reviews/${id}`),

@@ -6,13 +6,13 @@
  */
 
 import express from 'express';
-import { authenticate as protect } from '../../../middleware/auth.js';
-import { authorizeReminderRole } from '../../../middleware/reminderAuthorization.js';
+import { authenticate as protect, managerOrAdmin } from '../../../middleware/auth.js';
 import {
   generateReport,
   exportReportSync,
   createExportJob,
   getExportJobStatus,
+  downloadExportJobArtifact,
   getSavedReports,
   createSavedReport,
   toggleFavoriteReport,
@@ -21,9 +21,9 @@ import {
 
 const router = express.Router();
 
-// Apply JWT Authentication Guard
+// Apply JWT Authentication Guard and strict Manager/Admin authorization
 router.use(protect);
-router.use(authorizeReminderRole(['admin', 'manager', 'tenant']));
+router.use(managerOrAdmin);
 
 // Report Generation & Direct Sync Export
 router.post('/generate', generateReport);
@@ -32,6 +32,8 @@ router.post('/export', exportReportSync);
 // Background Export Jobs
 router.post('/export/jobs', createExportJob);
 router.get('/export/jobs/:id', getExportJobStatus);
+router.get('/export/jobs/:id/download', downloadExportJobArtifact);
+router.get('/export/:id/download', downloadExportJobArtifact);
 
 // Saved Report Presets & Favorites
 router.get('/saved', getSavedReports);

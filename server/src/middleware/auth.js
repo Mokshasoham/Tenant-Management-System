@@ -141,9 +141,16 @@ export const authorize = (...roles) => {
       throw new AppError('Unauthorized access', 401);
     }
 
-    if (!roles.includes(req.user.role)) {
+    const userRole = req.user.role;
+    const isSuper = userRole === 'super_admin' || req.user.isSuperAdmin === true;
+
+    // A user matches if their role is explicitly listed,
+    // OR if they possess super_admin privileges and 'admin' is in the allowed roles.
+    const hasRole = roles.includes(userRole) || (isSuper && roles.includes('admin'));
+
+    if (!hasRole) {
       throw new AppError(
-        `User role '${req.user.role}' is not authorized to access this resource`,
+        `User role '${userRole}' is not authorized to access this resource`,
         403
       );
     }

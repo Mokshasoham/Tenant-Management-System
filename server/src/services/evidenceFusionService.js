@@ -410,8 +410,24 @@ export class EvidenceFusionService {
 
   /**
    * Maintenance Purge Sweeper (Preserves 7-year reviewHistory)
+   * Supports cooperative cancellation via options.abortSignal and options.isShuttingDown.
+   *
+   * @param {object} [options={}]
+   * @param {AbortSignal} [options.abortSignal]
+   * @param {Function|boolean} [options.isShuttingDown]
+   * @returns {Promise<{ purgedCount: number, aborted: boolean }>}
    */
-  async purgeExpiredFusionMetadata() {
+  async purgeExpiredFusionMetadata(options = {}) {
+    const { abortSignal, isShuttingDown } = options;
+    const shouldHalt = () => Boolean(
+      abortSignal?.aborted || (typeof isShuttingDown === 'function' ? isShuttingDown() : isShuttingDown)
+    );
+
+    if (shouldHalt()) {
+      logger.warn('[EvidenceFusionService] Purge expired fusion metadata skipped before starting due to abort signal or shutdown.');
+      return { purgedCount: 0, aborted: true };
+    }
+
     const now = new Date();
     const expiredVerifications = await Verification.find({
       'evidenceFusion.metadataRetentionExpiresAt': { $lte: now },
@@ -419,7 +435,14 @@ export class EvidenceFusionService {
     });
 
     let purgedCount = 0;
+    let haltedEarly = false;
     for (const v of expiredVerifications) {
+      if (shouldHalt()) {
+        logger.warn(`[EvidenceFusionService] Purge expired fusion metadata halted at record boundary (${purgedCount}/${expiredVerifications.length}) due to abort signal or shutdown.`);
+        haltedEarly = true;
+        break;
+      }
+
       if (v.evidenceFusion) {
         v.evidenceFusion.conflicts = [];
         v.evidenceFusion.sourceSnapshots = {};
@@ -429,8 +452,8 @@ export class EvidenceFusionService {
       }
     }
 
-    logger.info(`[EvidenceFusionService] Purged expired evidence fusion metadata for ${purgedCount} verifications`);
-    return purgedCount;
+    logger.info(`[EvidenceFusionService] Purged expired evidence fusion metadata for ${purgedCount} verifications${haltedEarly ? ' (halted early)' : ''}`);
+    return { purgedCount, aborted: haltedEarly };
   }
 }
 

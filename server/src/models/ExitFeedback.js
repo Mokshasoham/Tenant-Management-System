@@ -53,7 +53,14 @@ const exitFeedbackSchema = new mongoose.Schema(
   }
 );
 
-exitFeedbackSchema.index({ lease: 1 });
+// Active exit feedback uniqueness per lease (enforces single active feedback at DB level)
+exitFeedbackSchema.index(
+  { lease: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { isArchived: false }
+  }
+);
 exitFeedbackSchema.index({ property: 1 });
 
 export default mongoose.model('ExitFeedback', exitFeedbackSchema);

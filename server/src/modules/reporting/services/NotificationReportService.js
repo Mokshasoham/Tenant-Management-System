@@ -12,6 +12,17 @@ export class NotificationReportService {
     const builder = new ReportResponseBuilder('notification');
     let queryFilter = {};
 
+    if (role === 'tenant' || role === 'technician') {
+      builder
+        .setSummary({ totalNotifications: 0, unreadCount: 0, readCount: 0, readRate: 0 })
+        .addKPI('notification_read_rate', 'Notification Read Rate', 0, '%', 'neutral')
+        .addKPI('unread_notifications', 'Unread Backlog', 0, '', 'neutral')
+        .addKPI('total_notifications', 'Total Dispatched', 0, '', 'neutral')
+        .setTable(['Title', 'Category', 'Read Status', 'Created At'], [])
+        .setMeta({ filters });
+      return builder.build();
+    }
+
     if (role === 'manager' && userId) {
       queryFilter.recipient = userId;
     }

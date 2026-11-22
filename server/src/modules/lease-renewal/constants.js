@@ -5,6 +5,8 @@
 
 export const RenewalStatus = {
   REQUESTED: 'requested',
+  PENDING: 'pending',
+  OFFERED: 'offered',
   UNDER_REVIEW: 'under_review',
   COUNTER_OFFER: 'counter_offer',
   APPROVED: 'approved',

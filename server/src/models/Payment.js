@@ -192,6 +192,15 @@ paymentSchema.index({ owner: 1 });
 paymentSchema.index({ status: 1 });
 paymentSchema.index({ dueDate: 1 });
 
+// Phase 4C.6: Compound index for payment collection analytics & manager payment reports (ESR: Equality property -> Range dueDate)
+paymentSchema.index({ property: 1, dueDate: 1 });
+
+// Phase 4C.6: Compound index for lease payment status aggregation (outstanding balance, overdue count)
+paymentSchema.index({ lease: 1, status: 1 });
+
+// Phase 4C.6: Compound index for tenant payment history & status filtering
+paymentSchema.index({ tenant: 1, status: 1 });
+
 /**
  * Post-delete hook: clean up invoice FileMetadata records and storage when a payment is deleted.
  */

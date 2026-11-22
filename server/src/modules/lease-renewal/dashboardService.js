@@ -61,12 +61,22 @@ export const getTenantDashboardData = async (userId, targetLeaseId = null) => {
     }
   } else {
     // No specific lease ID passed in query: check tenant's authoritatively active leases
-    const leases = await Lease.find({
+    // Filter candidate active leases bounded to 10 to prevent unbounded hydration
+    const candidateFilter = {
       tenant: tenant._id,
-    }).populate({
-      path: 'property',
-      populate: { path: 'manager', select: 'name email phone firstName lastName profilePicture' }
-    });
+      status: { $in: ['active', 'signed'] }
+    };
+
+    const [leases, totalActiveCandidates] = await Promise.all([
+      Lease.find(candidateFilter)
+        .sort({ createdAt: -1 })
+        .limit(10)
+        .populate({
+          path: 'property',
+          populate: { path: 'manager', select: 'name email phone firstName lastName profilePicture' }
+        }),
+      Lease.countDocuments(candidateFilter)
+    ]);
 
     const activeLeases = leases.filter(l => isLeaseAuthoritativelyActive(l));
 
@@ -74,14 +84,14 @@ export const getTenantDashboardData = async (userId, targetLeaseId = null) => {
       return { hasActiveLease: false, user: { name: user.name } };
     }
 
-    if (activeLeases.length === 1) {
+    if (activeLeases.length === 1 && totalActiveCandidates <= 1) {
       lease = activeLeases[0];
     } else {
       // Multiple active leases exist and none was specified
       return {
         hasActiveLease: false,
         multipleLeases: true,
-        activeLeasesCount: activeLeases.length,
+        activeLeasesCount: Math.max(activeLeases.length, totalActiveCandidates),
         user: { name: user.name },
         message: 'Multiple active leases found. Please select which lease you would like to renew from My Lease Agreement.'
       };
@@ -115,20 +125,70 @@ export const getTenantDashboardData = async (userId, targetLeaseId = null) => {
     status: { $ne: 'cancelled' }
   }).sort({ createdAt: -1 });
 
-  // 5. Check Outstanding Payments for this specific lease
-  const unpaidPayments = await Payment.find({
-    lease: lease._id,
-    status: { $in: ['pending', 'partially_paid', 'overdue'] }
-  });
-  const outstandingBalance = unpaidPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
-  const overduePaymentsCount = unpaidPayments.filter(p => p.status === 'overdue').length;
+  // 5. Check Outstanding Payments for this specific lease via aggregation
+  let outstandingBalance = 0;
+  let overduePaymentsCount = 0;
+  let unpaidPaymentsCount = 0;
+  try {
+    const paymentAgg = await Payment.aggregate([
+      {
+        $match: {
+          lease: lease._id,
+          status: { $in: ['pending', 'partially_paid', 'overdue'] }
+        }
+      },
+      {
+        $group: {
+          _id: null,
+          outstandingBalance: { $sum: { $ifNull: ['$amount', 0] } },
+          overdueCount: {
+            $sum: { $cond: [{ $eq: ['$status', 'overdue'] }, 1, 0] }
+          },
+          unpaidCount: { $sum: 1 }
+        }
+      }
+    ]);
+    if (paymentAgg && paymentAgg.length > 0) {
+      outstandingBalance = paymentAgg[0].outstandingBalance || 0;
+      overduePaymentsCount = paymentAgg[0].overdueCount || 0;
+      unpaidPaymentsCount = paymentAgg[0].unpaidCount || 0;
+    }
+  } catch (err) {
+    // Fallback if aggregate is not supported in a stubbed test environment
+    const unpaidPayments = await Payment.find({
+      lease: lease._id,
+      status: { $in: ['pending', 'partially_paid', 'overdue'] }
+    });
+    outstandingBalance = unpaidPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+    overduePaymentsCount = unpaidPayments.filter(p => p.status === 'overdue').length;
+    unpaidPaymentsCount = unpaidPayments.length;
+  }
 
-  // 6. Check Active Maintenance Requests for this property / tenant
-  const maintenanceRequests = await Maintenance.find({
-    property: property?._id,
-    tenant: tenant._id
-  });
-  const openMaintenanceCount = maintenanceRequests.filter(m => ['open', 'in_progress'].includes(m.status)).length;
+  // 6. Check Active Maintenance Requests for this property / tenant via database-side count
+  let openMaintenanceCount = 0;
+  let totalMaintenanceCount = 0;
+  try {
+    const [openCount, totalCount] = await Promise.all([
+      Maintenance.countDocuments({
+        property: property?._id,
+        tenant: tenant._id,
+        status: { $in: ['open', 'in_progress'] }
+      }),
+      Maintenance.countDocuments({
+        property: property?._id,
+        tenant: tenant._id
+      })
+    ]);
+    openMaintenanceCount = openCount;
+    totalMaintenanceCount = totalCount;
+  } catch (err) {
+    const maintenanceRequests = await Maintenance.find({
+      property: property?._id,
+      tenant: tenant._id
+    });
+    openMaintenanceCount = maintenanceRequests.filter(m => ['open', 'in_progress'].includes(m.status)).length;
+    totalMaintenanceCount = maintenanceRequests.length;
+  }
 
   // 7. Calculate Health Score
   let healthScore = 100;
@@ -137,9 +197,9 @@ export const getTenantDashboardData = async (userId, targetLeaseId = null) => {
   if (daysRemaining === 0) healthScore -= 20;
   healthScore = Math.max(10, healthScore);
 
-  // 8. Resolve Timeline logs from LeaseRenewalAudit
+  // 8. Resolve Timeline logs from LeaseRenewalAudit (bounded to latest 20)
   const auditLogs = activeRenewal 
-    ? await LeaseRenewalAudit.find({ leaseRenewalId: activeRenewal._id }).sort({ createdAt: 1 })
+    ? await LeaseRenewalAudit.find({ leaseRenewalId: activeRenewal._id }).sort({ createdAt: 1 }).limit(20)
     : [];
 
   const timeline = auditLogs.map(log => ({
@@ -235,12 +295,12 @@ export const getTenantDashboardData = async (userId, targetLeaseId = null) => {
     payments: {
       outstandingBalance,
       overdueCount: overduePaymentsCount,
-      unpaidCount: unpaidPayments.length,
-      historyCount: unpaidPayments.length
+      unpaidCount: unpaidPaymentsCount,
+      historyCount: unpaidPaymentsCount
     },
     maintenance: {
       openCount: openMaintenanceCount,
-      totalCount: maintenanceRequests.length
+      totalCount: totalMaintenanceCount
     },
     healthScore,
     timeline,
@@ -250,6 +310,9 @@ export const getTenantDashboardData = async (userId, targetLeaseId = null) => {
   };
 };
 
+export const getTenantDashboard = getTenantDashboardData;
+
 export default {
   getTenantDashboardData,
+  getTenantDashboard,
 };

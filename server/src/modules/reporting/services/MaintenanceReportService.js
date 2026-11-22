@@ -17,6 +17,17 @@ export class MaintenanceReportService {
     const builder = new ReportResponseBuilder('maintenance');
     let queryFilter = {};
 
+    if (role === 'tenant' || role === 'technician') {
+      builder
+        .setSummary({ totalTickets: 0, openTickets: 0, resolvedTickets: 0 })
+        .addKPI('open_maintenance_tickets', 'Open Tickets', 0, '', 'positive')
+        .addKPI('resolved_maintenance_tickets', 'Resolved Tickets', 0, '', 'positive')
+        .addChart('bar', 'Work Orders by Category', [], { x: 'category', y: 'count' })
+        .setTable(['Title', 'Category', 'Priority', 'Status', 'Created At'], [])
+        .setMeta({ filters });
+      return builder.build();
+    }
+
     if (role === 'manager' && userId) {
       const propIds = await getManagerPropertyIds(userId);
       if (propIds.length === 0) {
@@ -29,7 +40,23 @@ export class MaintenanceReportService {
           .setMeta({ filters });
         return builder.build();
       }
-      queryFilter.property = { $in: propIds };
+      if (filters.propertyId) {
+        if (!propIds.map(String).includes(String(filters.propertyId))) {
+          builder
+            .setSummary({ totalTickets: 0, openTickets: 0, resolvedTickets: 0 })
+            .addKPI('open_maintenance_tickets', 'Open Tickets', 0, '', 'positive')
+            .addKPI('resolved_maintenance_tickets', 'Resolved Tickets', 0, '', 'positive')
+            .addChart('bar', 'Work Orders by Category', [], { x: 'category', y: 'count' })
+            .setTable(['Title', 'Category', 'Priority', 'Status', 'Created At'], [])
+            .setMeta({ filters });
+          return builder.build();
+        }
+        queryFilter.property = filters.propertyId;
+      } else {
+        queryFilter.property = { $in: propIds };
+      }
+    } else if (filters.propertyId) {
+      queryFilter.property = filters.propertyId;
     }
 
     const [totalTickets, openTickets, resolvedTickets, categoryBreakdown, recentWorkOrders] = await Promise.all([
@@ -104,7 +131,39 @@ export class MaintenanceReportService {
           }
         };
       }
-      queryFilter.property = { $in: propIds };
+      if (filters.propertyId) {
+        if (!propIds.map(String).includes(String(filters.propertyId))) {
+          return {
+            kpis: {
+              totalRequests: 0,
+              open: 0,
+              inProgress: 0,
+              emergency: 0,
+              slaBreached: 0,
+              completedToday: 0,
+              completedTotal: 0,
+              avgResponseTimeMins: 0,
+              avgResolutionTimeHours: 0,
+              technicianUtilizationPercent: 0,
+              customerSatisfactionScore: 0,
+              slaPerformancePercent: 100
+            },
+            charts: {
+              byStatus: [],
+              byPriority: [],
+              byCategory: [],
+              technicianWorkload: [],
+              monthlyTrend: [],
+              slaPerformance: []
+            }
+          };
+        }
+        queryFilter.property = filters.propertyId;
+      } else {
+        queryFilter.property = { $in: propIds };
+      }
+    } else if (filters.propertyId) {
+      queryFilter.property = filters.propertyId;
     }
 
     const matchStage = Object.keys(queryFilter).length > 0 ? [{ $match: queryFilter }] : [];

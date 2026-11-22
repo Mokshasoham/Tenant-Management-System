@@ -7,14 +7,55 @@ const isDev = config.NODE_ENV === 'development';
 let resendClient = null;
 
 /**
+ * Resets the cached Resend client instance (useful for testing)
+ */
+export const resetResendClient = () => {
+  resendClient = null;
+};
+
+/**
+ * Returns structured health diagnostic information for email service
+ */
+export const getEmailServiceHealth = () => {
+  const apiKey = process.env.RESEND_API_KEY || config.RESEND_API_KEY;
+  const nodeEnv = (process.env.NODE_ENV || config.NODE_ENV || '').toLowerCase();
+  const isProduction = nodeEnv === 'production';
+
+  if (!apiKey) {
+    return {
+      status: isProduction ? 'DOWN' : 'SIMULATION',
+      configured: false,
+      provider: 'none',
+      isProduction,
+      message: isProduction
+        ? 'RESEND_API_KEY is missing in production.'
+        : 'Operating in email simulation mode (development/test).'
+    };
+  }
+
+  return {
+    status: 'UP',
+    configured: true,
+    provider: 'resend',
+    isProduction,
+    message: 'Resend API client is configured.'
+  };
+};
+
+/**
  * Lazy initialization of the Resend SDK Client to avoid crashing at module import time
  */
 const getResendClient = () => {
   if (resendClient) return resendClient;
-  const apiKey = config.RESEND_API_KEY;
+  const apiKey = process.env.RESEND_API_KEY || config.RESEND_API_KEY;
 
   if (!apiKey) {
-    logger.warn('Email Service: RESEND_API_KEY is not defined. Operating in EMAIL SIMULATION mode.');
+    const nodeEnv = (process.env.NODE_ENV || config.NODE_ENV || '').toLowerCase();
+    if (nodeEnv !== 'production') {
+      logger.warn('Email Service: RESEND_API_KEY is not defined. Operating in EMAIL SIMULATION mode.');
+    } else {
+      logger.error('Email Service: RESEND_API_KEY is not configured in production environment.');
+    }
     return null;
   }
 
@@ -31,9 +72,14 @@ const getResendClient = () => {
  * Explicit email service verification called during server startup bootstrap
  */
 export const verifyEmailConfiguration = () => {
-  const apiKey = config.RESEND_API_KEY;
+  const apiKey = process.env.RESEND_API_KEY || config.RESEND_API_KEY;
+  const nodeEnv = (process.env.NODE_ENV || config.NODE_ENV || '').toLowerCase();
   if (!apiKey) {
-    logger.warn('Email Service: RESEND_API_KEY is missing. Operating in EMAIL SIMULATION mode.');
+    if (nodeEnv === 'production') {
+      logger.error('CRITICAL: Email Service: RESEND_API_KEY is missing in production. Transactional email delivery will fail closed.');
+    } else {
+      logger.warn('Email Service: RESEND_API_KEY is missing. Operating in EMAIL SIMULATION mode.');
+    }
   } else {
     logger.info('Email Service: Resend API has been configured successfully.');
   }
@@ -48,8 +94,18 @@ export const sendEmailMessage = async ({ to, subject, html, text, attachments = 
   const replyToAddress = config.EMAIL_REPLY_TO;
   const client = getResendClient();
 
-  // Simulation mode when API key is missing or uninitialized
+  const nodeEnv = (process.env.NODE_ENV || config.NODE_ENV || '').toLowerCase();
+  const isProduction = nodeEnv === 'production';
+  const isSimulationPermitted = !isProduction || process.env.ALLOW_EMAIL_SIMULATION === 'true';
+
+  // In production, refuse to simulate success if provider is unconfigured
   if (!client) {
+    if (!isSimulationPermitted) {
+      const errMsg = 'Email delivery failed: RESEND_API_KEY is not configured in production environment. Transactional email refused.';
+      logger.error(`[EmailProvider] ${errMsg}`);
+      throw new Error(errMsg);
+    }
+
     logger.warn(`RESEND_API_KEY is missing. Simulating email transmission to ${to}:`);
     console.log(`\n--- EMAIL TRANSMISSION SIMULATION ---`);
     console.log(`To      : ${to}`);
@@ -58,7 +114,7 @@ export const sendEmailMessage = async ({ to, subject, html, text, attachments = 
     if (text) console.log(`Text    : ${text}`);
     if (html) console.log(`HTML    : ${html}`);
     console.log(`-------------------------------------\n`);
-    return { id: 'simulated-email-id' };
+    return { id: 'simulated-email-id', simulated: true };
   }
 
   try {

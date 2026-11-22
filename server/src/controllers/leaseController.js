@@ -16,6 +16,7 @@ import { resolvePropertyUrls } from './propertyController.js';
 import { resolveLeaseLifecycle, computeLeasePaymentSummary, isLeaseAuthoritativelyActive } from '../utils/leaseLifecycle.js';
 import { getAuthenticatedTenant, isTenantRole, getTenantUserForCapacity } from '../utils/tenantHelper.js';
 import { withTenantCapacityLock, assertAndReserveCapacity } from '../services/subscriptionService.js';
+import { normalizePagination } from '../utils/paginationHelper.js';
 
 export const resolveLeaseUrls = (lease, req) => {
   if (!lease) return lease;
@@ -61,6 +62,7 @@ export const getMyLease = asyncHandler(async (req, res) => {
   // Exact single authoritative tenant ID — strictly isolated, zero phone/name matching
   const allLeases = await Lease.find({ tenant: tenant._id })
     .sort({ createdAt: -1 })
+    .limit(100)
     .populate({
       path: 'property',
       select: 'name address city state zipCode type bedrooms bathrooms floor totalFloors squareFeet furnishing rentAmount depositAmount amenities images videos media virtualTourUrl coverImage manager location geo owner',
@@ -204,6 +206,7 @@ export const getMyLeaseHistory = asyncHandler(async (req, res) => {
   // Exact single authoritative tenant ID — strictly isolated, zero phone/name matching
   const allLeases = await Lease.find({ tenant: tenant._id })
     .sort({ endDate: -1, createdAt: -1 })
+    .limit(100)
     .populate({
       path: 'property',
       select: 'name address city state zipCode type bedrooms bathrooms floor totalFloors squareFeet furnishing rentAmount depositAmount amenities images videos media virtualTourUrl coverImage manager location geo owner',
@@ -275,7 +278,8 @@ export const getMyLeaseHistory = asyncHandler(async (req, res) => {
 import { getAuthenticatedUserId, getManagerPropertyIds } from '../utils/managerHelper.js';
 
 export const getAllLeases = asyncHandler(async (req, res) => {
-  const { page = 1, limit = 10, status, propertyId, tenantId, moveOutStatus, leaseDecision, filter: queryFilter } = req.query;
+  const { status, propertyId, tenantId, moveOutStatus, leaseDecision, filter: queryFilter } = req.query;
+  const { page, limit, skip } = normalizePagination(req.query, { defaultLimit: 10, maxLimit: 100 });
   const userId = getAuthenticatedUserId(req);
   const now = new Date();
 
@@ -305,12 +309,7 @@ export const getAllLeases = asyncHandler(async (req, res) => {
       return res.status(200).json({
         success: true,
         data: [],
-        pagination: {
-          page: parseInt(page),
-          limit: parseInt(limit),
-          total: 0,
-          pages: 0,
-        },
+        pagination: { page, limit, total: 0, pages: 0 },
       });
     }
     if (filter.property) {
@@ -318,12 +317,7 @@ export const getAllLeases = asyncHandler(async (req, res) => {
         return res.status(200).json({
           success: true,
           data: [],
-          pagination: {
-            page: parseInt(page),
-            limit: parseInt(limit),
-            total: 0,
-            pages: 0,
-          },
+          pagination: { page, limit, total: 0, pages: 0 },
         });
       }
     } else {
@@ -347,12 +341,10 @@ export const getAllLeases = asyncHandler(async (req, res) => {
     filter._id = { $in: unpaidPayments };
   }
 
-  const skip = (page - 1) * limit;
-
   const leases = await Lease.find(filter)
     .sort({ createdAt: -1 })
     .skip(skip)
-    .limit(parseInt(limit))
+    .limit(limit)
     .populate('property', 'name address rentAmount')
     .populate('tenant', 'firstName lastName email phone')
     .populate('createdBy', 'firstName lastName')
@@ -403,18 +395,14 @@ export const getAllLeases = asyncHandler(async (req, res) => {
   res.status(200).json({
     success: true,
     data: enrichedLeases,
-    pagination: {
-      page: parseInt(page),
-      limit: parseInt(limit),
-      total,
-      pages: Math.ceil(total / limit),
-    },
+    pagination: { page, limit, total, pages: Math.ceil(total / limit) },
   });
 });
 
 export const getMoveOutRequests = asyncHandler(async (req, res) => {
   const userId = getAuthenticatedUserId(req);
   const now = new Date();
+  const { page, limit, skip } = normalizePagination(req.query, { defaultLimit: 20, maxLimit: 100 });
   const filter = {
     $or: [
       { moveOutStatus: { $in: ['requested', 'inspection_scheduled', 'inspection_completed', 'refund_processing', 'completed'] } },
@@ -425,16 +413,28 @@ export const getMoveOutRequests = asyncHandler(async (req, res) => {
   if (req.user?.role === 'manager') {
     const propIds = await getManagerPropertyIds(userId);
     if (propIds.length === 0) {
-      return res.status(200).json({ success: true, data: [] });
+      return res.status(200).json({ success: true, data: [], pagination: { page, limit, total: 0, pages: 0 }, activeCount: 0 });
     }
     filter.property = { $in: propIds };
   }
 
-  const leases = await Lease.find(filter)
-    .sort({ moveOutNoticeDate: -1, updatedAt: -1 })
-    .populate('property', 'name address rentAmount')
-    .populate('tenant', 'firstName lastName email phone')
-    .populate('createdBy', 'firstName lastName');
+  const [leases, total, activeCount] = await Promise.all([
+    Lease.find(filter)
+      .sort({ moveOutNoticeDate: -1, updatedAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .populate('property', 'name address rentAmount')
+      .populate('tenant', 'firstName lastName email phone')
+      .populate('createdBy', 'firstName lastName'),
+    Lease.countDocuments(filter),
+    Lease.countDocuments({
+      ...filter,
+      $or: [
+        { moveOutStatus: { $in: ['requested', 'inspection_scheduled', 'inspection_completed', 'refund_processing'] } },
+        { leaseDecision: 'moving_out', moveOutStatus: { $ne: 'completed' } }
+      ]
+    })
+  ]);
 
   const leaseIds = leases.map(l => l._id);
   const [payments, inspections, settlements] = await Promise.all([
@@ -486,7 +486,7 @@ export const getMoveOutRequests = asyncHandler(async (req, res) => {
     };
   });
 
-  res.status(200).json({ success: true, data: enriched });
+  res.status(200).json({ success: true, data: enriched, pagination: { page, limit, total, pages: Math.ceil(total / limit) }, activeCount });
 });
 
 export const getLeaseById = asyncHandler(async (req, res) => {
@@ -1098,10 +1098,27 @@ export const managerSignLease = asyncHandler(async (req, res) => {
   const lease = await Lease.findById(id);
   if (!lease) throw new AppError('Lease not found', 404);
 
-  // Authorization check: Manager must manage this property (or be Admin)
+  // Authoritative Property-Manager Validation Guard (VULN-4E-11)
   const property = await Property.findById(lease.property);
-  if (req.user.role === 'manager' && property && property.manager && property.manager.toString() !== req.user.userId) {
-    throw new AppError('You are not authorized to counter-sign leases for this property', 403);
+  if (!property) {
+    throw new AppError('Property associated with this lease not found', 404);
+  }
+
+  const requesterId = (req.user?.userId || req.user?._id || req.user?.id || '').toString();
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+
+  if (!isAdmin) {
+    if (req.user?.role === 'manager') {
+      const isAssignedManager = Boolean(property.manager && property.manager.toString() === requesterId);
+      const isPropertyOwner = Boolean(property.owner && property.owner.toString() === requesterId);
+
+      if (!isAssignedManager && !isPropertyOwner) {
+        throw new AppError('You are not authorized to counter-sign leases for this property', 403);
+      }
+    } else {
+      throw new AppError('You are not authorized to counter-sign leases for this property', 403);
+    }
   }
 
   // Manager counter-signature requires tenant signature first
@@ -1115,7 +1132,7 @@ export const managerSignLease = asyncHandler(async (req, res) => {
   lease.managerSignatureType = signatureType || 'draw';
   lease.managerSignedBy = managerName;
   lease.managerSignedAt = now;
-  lease.managerSignatureIp = req.ip || req.headers['x-forwarded-for'] || '127.0.0.1';
+  lease.managerSignatureIp = req.ip || req.headers?.['x-forwarded-for'] || '127.0.0.1';
 
   // Both tenant and manager have signed: activate lease if not future
   const isFuture = new Date(lease.startDate) > now;

@@ -308,8 +308,12 @@ export const accessFileByFilename = asyncHandler(async (req, res) => {
   });
 
   if (meta) {
-    const cleanName = meta.key ? path.basename(meta.key) : safeFilename;
+    const PUBLIC_CATEGORIES = ['properties', 'reviews', 'avatars'];
     const category = meta.category || (meta.key && meta.key.includes('/') ? path.basename(meta.key.split('/')[0]) : 'properties');
+    if (!PUBLIC_CATEGORIES.includes(category)) {
+      throw new AppError('Forbidden: Access to private files requires authentication', 403);
+    }
+    const cleanName = meta.key ? path.basename(meta.key) : safeFilename;
     let localFilePath = null;
     try {
       localFilePath = resolveSafeStoragePath(storageConfig.localPath, category, cleanName);
@@ -337,9 +341,9 @@ export const accessFileByFilename = asyncHandler(async (req, res) => {
     }
   }
 
-  // 2. Try direct local disk lookup across known categories with strict path containment
-  const KNOWN_CATEGORIES = ['properties', 'chat', 'avatars', 'kyc', 'leases', 'invoices', 'reviews', 'maintenance'];
-  for (const cat of KNOWN_CATEGORIES) {
+  // 2. Try direct local disk lookup across public categories only with strict path containment
+  const PUBLIC_CATEGORIES = ['properties', 'reviews', 'avatars'];
+  for (const cat of PUBLIC_CATEGORIES) {
     let diskPath = null;
     try {
       diskPath = resolveSafeStoragePath(storageConfig.localPath, cat, safeFilename);

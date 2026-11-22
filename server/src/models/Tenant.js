@@ -74,4 +74,7 @@ tenantSchema.index({ email: 1 });
 tenantSchema.index({ managedBy: 1 });
 tenantSchema.index({ status: 1 });
 
+// Phase 4C.6: Compound index for manager tenant queries and active tenant counts
+tenantSchema.index({ managedBy: 1, status: 1 });
+
 export default mongoose.model('Tenant', tenantSchema);

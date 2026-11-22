@@ -16,8 +16,9 @@ import { executeRenewalApproval } from '../services/leaseRenewalHelper.js';
 import { NotificationService } from '../services/NotificationService.js';
 import { isManagerPropertyOwner, getManagerPropertyIds } from '../utils/managerHelper.js';
 import Razorpay from 'razorpay';
-import { isTenantRole, getAuthenticatedTenant } from '../utils/tenantHelper.js';
+import { isTenantRole, getAuthenticatedTenant, getAuthenticatedUserId } from '../utils/tenantHelper.js';
 import { isMockPaymentsEnabled, getRazorpayClient } from '../services/paymentGatewayService.js';
+import { isUserLeaseOwner } from '../services/feedbackService.js';
 
 // Backward-compatible Event proxy
 const Notification = {
@@ -162,6 +163,7 @@ export const requestRenewal = asyncHandler(async (req, res) => {
   }
 
   // Create renewal request
+  const renewalNumber = `LRN-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
   const renewal = await LeaseRenewal.create({
     lease: leaseId,
     tenant: lease.tenant,
@@ -174,6 +176,7 @@ export const requestRenewal = asyncHandler(async (req, res) => {
     proposedRent: lease.rentAmount,
     type: 'tenant_request',
     status: 'pending',
+    renewalNumber,
     createdBy: tenantUser._id,
     timeline: [{ event: 'Renewal Requested', note: 'Tenant submitted a lease renewal request.' }]
   });
@@ -198,8 +201,21 @@ export const requestRenewal = asyncHandler(async (req, res) => {
 export const sendRenewalOffer = asyncHandler(async (req, res) => {
   const { leaseId, duration, proposedRent, requestedStartDate, requestedEndDate, message } = req.body;
 
+  if (!leaseId) throw new AppError('Lease ID is required', 400);
+
   const lease = await Lease.findById(leaseId);
   if (!lease) throw new AppError('Lease not found', 404);
+
+  // Manager property authorization check
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+  if (!isAdmin) {
+    if (req.user?.role !== 'manager') {
+      throw new AppError('Forbidden: Only managers and administrators can send renewal offers', 403);
+    }
+    const isOwner = await isManagerPropertyOwner(lease.property, req.user.userId);
+    if (!isOwner) throw new AppError('Forbidden: Access denied to send renewal offer for this property', 403);
+  }
 
   if (lease.status !== 'active') {
     throw new AppError('Renewal offers can only be sent for active leases', 400);
@@ -228,6 +244,7 @@ export const sendRenewalOffer = asyncHandler(async (req, res) => {
   const tenant = await Tenant.findById(lease.tenant);
   const tenantUser = await User.findOne({ email: tenant?.email });
 
+  const renewalNumber = `LRN-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
   const renewal = await LeaseRenewal.create({
     lease: leaseId,
     tenant: lease.tenant,
@@ -240,6 +257,7 @@ export const sendRenewalOffer = asyncHandler(async (req, res) => {
     proposedRent: Number(proposedRent) || lease.rentAmount,
     type: 'manager_offer',
     status: 'offered',
+    renewalNumber,
     createdBy: req.user.userId,
     timeline: [{ event: 'Renewal Offered', note: `Manager offered renewal. Proposed rent: ₹${proposedRent}` }]
   });
@@ -388,29 +406,48 @@ export const submitMoveOutNotice = asyncHandler(async (req, res) => {
 export const submitExitFeedback = asyncHandler(async (req, res) => {
   const { leaseId, ratings, recommend, rentSatisfied, maintenanceSatisfied, comments, suggestions } = req.body;
 
+  if (!leaseId) throw new AppError('Lease ID is required', 400);
+
   const lease = await Lease.findById(leaseId);
   if (!lease) throw new AppError('Lease not found', 404);
 
   const tenant = await Tenant.findById(lease.tenant);
   const tenantUser = await User.findOne({ email: tenant?.email });
-  if (!tenantUser || tenantUser._id.toString() !== req.user.userId) {
+  const authUserId = getAuthenticatedUserId(req);
+  if (!tenantUser || tenantUser._id.toString() !== authUserId) {
     throw new AppError('Unauthorized access', 403);
   }
 
-  // Create feedback record
-  const feedback = await ExitFeedback.create({
-    lease: leaseId,
-    property: lease.property,
-    tenant: lease.tenant,
-    ratings,
-    recommend,
-    rentSatisfied,
-    maintenanceSatisfied,
-    comments,
-    suggestions,
-    createdBy: tenantUser._id,
-    timeline: [{ event: 'Feedback Submitted', note: 'Tenant completed exit feedback form.' }]
-  });
+  // Idempotency: prevent multiple exit feedback submissions for the same lease
+  // Aligned with partial unique index { lease: 1 } where { isArchived: false }
+  const existingFeedback = await ExitFeedback.findOne({ lease: leaseId, isArchived: false });
+  if (existingFeedback) {
+    throw new AppError('Exit feedback has already been submitted for this lease', 400);
+  }
+
+  // Create feedback record - strictly deriving property and tenant from authoritative lease record
+  let feedback;
+  try {
+    feedback = await ExitFeedback.create({
+      lease: lease._id,
+      property: lease.property,
+      tenant: lease.tenant,
+      ratings,
+      recommend,
+      rentSatisfied,
+      maintenanceSatisfied,
+      comments,
+      suggestions,
+      isArchived: false,
+      createdBy: tenantUser._id,
+      timeline: [{ event: 'Feedback Submitted', note: 'Tenant completed exit feedback form.' }]
+    });
+  } catch (err) {
+    if (err.code === 11000) {
+      throw new AppError('Exit feedback has already been submitted for this lease', 400);
+    }
+    throw err;
+  }
 
   lease.moveOutStatus = 'requested'; // Confirmed feedback submitted
   await lease.save();
@@ -438,8 +475,13 @@ export const scheduleInspection = asyncHandler(async (req, res) => {
   const lease = await Lease.findById(leaseId);
   if (!lease) throw new AppError('Lease not found', 404);
 
-  // Manager authorization check
-  if (req.user?.role === 'manager') {
+  // Authorization check: manager of property or admin
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+  if (!isAdmin) {
+    if (req.user?.role !== 'manager') {
+      throw new AppError('Forbidden: Only managers and administrators can schedule inspections', 403);
+    }
     const isOwner = await isManagerPropertyOwner(lease.property, req.user.userId);
     if (!isOwner) throw new AppError('Forbidden: Access denied to manage inspection for this property', 403);
   }
@@ -570,8 +612,13 @@ export const completeInspection = asyncHandler(async (req, res) => {
         (['requested', 'inspection_scheduled', 'notice_submitted', 'moving_out'].includes(leaseCandidate.moveOutStatus) ||
           leaseCandidate.leaseDecision === 'moving_out')
       ) {
-        // Manager authorization check before self-healing creation
-        if (req.user?.role === 'manager') {
+        // Authorization check before self-healing creation
+        const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+        const isAdmin = isSuper || req.user?.role === 'admin';
+        if (!isAdmin) {
+          if (req.user?.role !== 'manager') {
+            throw new AppError('Forbidden: Access denied to manage inspection for this property', 403);
+          }
           const isOwner = await isManagerPropertyOwner(leaseCandidate.property, req.user.userId);
           if (!isOwner) throw new AppError('Forbidden: Access denied to manage inspection for this property', 403);
         }
@@ -598,9 +645,15 @@ export const completeInspection = asyncHandler(async (req, res) => {
 
   if (!inspection) throw new AppError('Inspection report not found', 404);
 
-  // Manager authorization check
-  if (req.user?.role === 'manager') {
-    const isOwner = await isManagerPropertyOwner(inspection.property, req.user.userId);
+  // Authorization check to complete inspection
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+  if (!isAdmin) {
+    if (req.user?.role !== 'manager') {
+      throw new AppError('Forbidden: Access denied to complete inspection for this property', 403);
+    }
+    const propId = inspection.property?._id || inspection.property;
+    const isOwner = await isManagerPropertyOwner(propId, req.user.userId);
     if (!isOwner) throw new AppError('Forbidden: Access denied to complete inspection for this property', 403);
   }
 
@@ -1145,9 +1198,24 @@ export const getUpcomingExpiringLeases = asyncHandler(async (req, res) => {
     status: 'active',
     endDate: { $gte: now, $lte: thirtyDaysOut }
   };
-  if (req.user?.role === 'manager') {
-    const propIds = await getManagerPropertyIds(req.user.userId);
-    query.property = { $in: propIds };
+
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+
+  if (!isAdmin) {
+    if (req.user?.role === 'manager') {
+      const propIds = await getManagerPropertyIds(req.user.userId);
+      query.property = { $in: propIds };
+    } else if (isTenantRole(req.user)) {
+      const { tenant, warning } = await getAuthenticatedTenant(req);
+      if (!tenant || warning) {
+        // Fail closed on missing, ambiguous, or mismatched tenant identity mapping
+        return res.status(200).json({ success: true, data: [] });
+      }
+      query.tenant = tenant._id;
+    } else {
+      return res.status(200).json({ success: true, data: [] });
+    }
   }
 
   const leases = await Lease.find(query).populate('property tenant');
@@ -1170,18 +1238,63 @@ export const getInspectionById = asyncHandler(async (req, res) => {
 
   if (!inspection) throw new AppError('Inspection report not found', 404);
 
-  // Manager authorization check
-  if (req.user?.role === 'manager') {
-    const propId = inspection.property?._id ? inspection.property._id.toString() : inspection.property?.toString();
-    const isOwner = await isManagerPropertyOwner(propId, req.user.userId);
-    if (!isOwner) throw new AppError('Forbidden: Access denied to view this inspection report', 403);
+  // Authoritative inspection authorization check
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+
+  if (!isAdmin) {
+    if (req.user?.role === 'manager') {
+      const propId = inspection.property?._id ? inspection.property._id.toString() : inspection.property?.toString();
+      const isOwner = await isManagerPropertyOwner(propId, req.user.userId);
+      if (!isOwner) throw new AppError('Forbidden: Access denied to view this inspection report', 403);
+    } else if (isTenantRole(req.user)) {
+      const { tenant } = await getAuthenticatedTenant(req);
+      const leaseTenantId = inspection.lease?.tenant?._id
+        ? inspection.lease.tenant._id.toString()
+        : (inspection.lease?.tenant ? inspection.lease.tenant.toString() : null);
+      const isOwner = (tenant && leaseTenantId === String(tenant._id)) || await isUserLeaseOwner(inspection.lease, req.user.userId);
+      if (!isOwner) {
+        throw new AppError('Forbidden: Access denied to view this inspection report', 403);
+      }
+    } else {
+      throw new AppError('Forbidden: Access denied to view this inspection report', 403);
+    }
   }
 
   res.status(200).json({ success: true, data: inspection });
 });
 
 export const getFeedbackByLeaseId = asyncHandler(async (req, res) => {
-  const feedback = await ExitFeedback.findOne({ lease: req.params.leaseId });
+  const { leaseId } = req.params;
+  const lease = await Lease.findById(leaseId).populate('property');
+  if (!lease) throw new AppError('Lease not found', 404);
+
+  // Authoritative exit feedback authorization check
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+
+  if (!isAdmin) {
+    if (req.user?.role === 'manager') {
+      const propId = lease.property?._id ? lease.property._id.toString() : lease.property?.toString();
+      const isOwner = await isManagerPropertyOwner(propId, req.user.userId);
+      if (!isOwner) throw new AppError('Forbidden: Access denied to view feedback for this property', 403);
+    } else if (isTenantRole(req.user)) {
+      const { tenant } = await getAuthenticatedTenant(req);
+      const leaseTenantId = lease.tenant?._id ? lease.tenant._id.toString() : lease.tenant?.toString();
+      const isOwner = (tenant && leaseTenantId === String(tenant._id)) || await isUserLeaseOwner(lease, req.user.userId);
+      if (!isOwner) {
+        throw new AppError('Forbidden: Access denied to view another tenant\'s exit feedback', 403);
+      }
+    } else {
+      throw new AppError('Forbidden: Access denied to view exit feedback', 403);
+    }
+  }
+
+  let feedbackQuery = ExitFeedback.findOne({ lease: leaseId });
+  if (feedbackQuery && typeof feedbackQuery.sort === 'function') {
+    feedbackQuery = feedbackQuery.sort({ isArchived: 1, createdAt: -1 });
+  }
+  const feedback = await feedbackQuery;
   if (!feedback) throw new AppError('Feedback not found', 404);
   res.status(200).json({ success: true, data: feedback });
 });
@@ -1199,15 +1312,22 @@ export const getDepositByLeaseId = asyncHandler(async (req, res) => {
   if (!deposit) throw new AppError('Deposit settlement not found', 404);
 
   // Authorization checks
-  if (req.user?.role === 'manager') {
-    const propId = deposit.lease?.property?._id ? deposit.lease.property._id.toString() : deposit.lease?.property?.toString();
-    const isOwner = await isManagerPropertyOwner(propId, req.user.userId);
-    if (!isOwner) throw new AppError('Forbidden: Access denied to view this deposit settlement', 403);
-  } else if (isTenantRole(req.user)) {
-    const { tenant } = await getAuthenticatedTenant(req);
-    const leaseTenantId = deposit.lease?.tenant?._id ? deposit.lease.tenant._id.toString() : deposit.lease?.tenant?.toString();
-    if (!tenant || leaseTenantId !== String(tenant._id)) {
-      throw new AppError('Forbidden: Access denied to view another tenant\'s deposit settlement', 403);
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+
+  if (!isAdmin) {
+    if (req.user?.role === 'manager') {
+      const propId = deposit.lease?.property?._id ? deposit.lease.property._id.toString() : deposit.lease?.property?.toString();
+      const isOwner = await isManagerPropertyOwner(propId, req.user.userId);
+      if (!isOwner) throw new AppError('Forbidden: Access denied to view this deposit settlement', 403);
+    } else if (isTenantRole(req.user)) {
+      const { tenant } = await getAuthenticatedTenant(req);
+      const leaseTenantId = deposit.lease?.tenant?._id ? deposit.lease.tenant._id.toString() : deposit.lease?.tenant?.toString();
+      if (!tenant || leaseTenantId !== String(tenant._id)) {
+        throw new AppError('Forbidden: Access denied to view another tenant\'s deposit settlement', 403);
+      }
+    } else {
+      throw new AppError('Forbidden: Access denied to view this deposit settlement', 403);
     }
   }
 
@@ -1267,7 +1387,9 @@ export const getExitReportPDF = asyncHandler(async (req, res) => {
   const tenantRecord = await Tenant.findOne({ email: currentUserRecord.email });
 
   let hasAccess = false;
-  if (req.user.role === 'admin') {
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+  if (isAdmin) {
     hasAccess = true;
   } else if (tenantRecord && lease.tenant.toString() === tenantRecord._id.toString()) {
     hasAccess = true;
@@ -1277,7 +1399,7 @@ export const getExitReportPDF = asyncHandler(async (req, res) => {
     } else {
       const Property = mongoose.model('Property');
       const property = await Property.findById(lease.property);
-      if (property && (property.manager?.toString() === req.user.userId || property.owner?.toString() === req.user.userId)) {
+      if (property && (property.manager?.toString() === req.user.userId || property.owner?.toString() === req.user.userId || await isManagerPropertyOwner(property._id, req.user.userId))) {
         hasAccess = true;
       }
     }
@@ -1288,7 +1410,11 @@ export const getExitReportPDF = asyncHandler(async (req, res) => {
   }
 
   const tenant = await Tenant.findById(lease.tenant);
-  const feedback = await ExitFeedback.findOne({ lease: id });
+  let feedbackQuery = ExitFeedback.findOne({ lease: id });
+  if (feedbackQuery && typeof feedbackQuery.sort === 'function') {
+    feedbackQuery = feedbackQuery.sort({ isArchived: 1, createdAt: -1 });
+  }
+  const feedback = await feedbackQuery;
   const inspection = await PropertyInspection.findOne({ lease: id });
   const settlement = await DepositSettlement.findOne({ lease: id });
 
@@ -1366,14 +1492,16 @@ export const getRenewalReportPDF = asyncHandler(async (req, res) => {
   const tenantRecord = await Tenant.findOne({ email: currentUserRecord.email });
 
   let hasAccess = false;
-  if (req.user.role === 'admin') {
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+  if (isAdmin) {
     hasAccess = true;
   } else if (tenantRecord && renewal.tenant?._id.toString() === tenantRecord._id.toString()) {
     hasAccess = true;
   } else if (req.user.role === 'manager') {
     const Property = mongoose.model('Property');
     const property = await Property.findById(renewal.property);
-    if (property && (property.manager?.toString() === req.user.userId || property.owner?.toString() === req.user.userId)) {
+    if (property && (property.manager?.toString() === req.user.userId || property.owner?.toString() === req.user.userId || await isManagerPropertyOwner(property._id, req.user.userId))) {
       hasAccess = true;
     }
   }

@@ -56,9 +56,12 @@ const messageSchema = new mongoose.Schema(
     }
 );
 
-// Index for fast query of conversations between two users
-messageSchema.index({ sender: 1, receiver: 1 });
-messageSchema.index({ receiver: 1, sender: 1 });
+// Phase 4C.6: Compound indexes for bidirectional cursor pagination & conversation queries (ESR: sender/receiver, isDeleted -> createdAt, _id)
+messageSchema.index({ sender: 1, receiver: 1, isDeleted: 1, createdAt: -1, _id: -1 });
+messageSchema.index({ receiver: 1, sender: 1, isDeleted: 1, createdAt: -1, _id: -1 });
+
+// Phase 4C.6: Compound index for unread count aggregation and mark-as-read batch updates
+messageSchema.index({ receiver: 1, read: 1, sender: 1 });
 
 /**
  * Post-delete hook: clean up FileMetadata records and S3/DB storage for all attachments.

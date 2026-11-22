@@ -24,7 +24,7 @@ export const getMySubscription = asyncHandler(async (req, res) => {
 export const getAvailablePlans = asyncHandler(async (req, res) => {
   const role = req.query.role || req.user.role || 'tenant';
   const configs = await subscriptionService.getPlanConfigs();
-  const normalizedRole = role === 'admin' ? 'manager' : role;
+  const normalizedRole = (role === 'admin' || role === 'super_admin') ? 'manager' : role;
   const plans = configs[normalizedRole] || configs.tenant;
 
   res.status(200).json({
@@ -93,7 +93,7 @@ export const cancelSubscription = asyncHandler(async (req, res) => {
   const role = req.user.role;
 
   const Subscription = (await import('../models/Subscription.js')).default;
-  const sub = await Subscription.findOne({ user: userId, role: role === 'admin' ? 'manager' : role });
+  const sub = await Subscription.findOne({ user: userId, role: (role === 'admin' || role === 'super_admin') ? 'manager' : role });
 
   if (!sub) {
     throw new AppError('No subscription found to cancel', 404);

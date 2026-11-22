@@ -20,7 +20,7 @@ export const getAllTechnicians = asyncHandler(async (req, res) => {
 });
 
 const assertManagerOwnsTechnician = (technician, user) => {
-  if (!user || user.role === 'admin') return;
+  if (!user || user.role === 'admin' || user.role === 'super_admin' || user.isSuperAdmin === true) return;
   if (user.role === 'manager') {
     const managerId = (user.userId || user._id || user.id).toString();
     const isOwned = technician.technicianProfile?.managerId?.toString() === managerId ||

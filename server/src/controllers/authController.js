@@ -525,10 +525,13 @@ export const resetPassword = asyncHandler(async (req, res) => {
     .update(token)
     .digest('hex');
 
-  const user = await User.findOne({
+  const resetQuery = User.findOne({
     passwordResetToken: hashedToken,
     passwordResetExpires: { $gt: Date.now() },
   });
+  const user = typeof resetQuery?.select === 'function'
+    ? await resetQuery.select('+passwordResetToken +passwordResetExpires')
+    : await resetQuery;
 
   // 2) If token has not expired, and there is user, set the new password
   if (!user) {
@@ -582,10 +585,13 @@ export const verifyEmail = asyncHandler(async (req, res) => {
 
   const hashedToken = crypto.createHash('sha256').update(token).digest('hex');
 
-  const user = await User.findOne({
+  const verifyEmailQuery = User.findOne({
     emailVerificationToken: hashedToken,
     emailVerificationExpires: { $gt: Date.now() },
   });
+  const user = typeof verifyEmailQuery?.select === 'function'
+    ? await verifyEmailQuery.select('+emailVerificationToken +emailVerificationExpires')
+    : await verifyEmailQuery;
 
   if (!user) {
     throw new AppError('Token is invalid or has expired', 400);
@@ -725,7 +731,10 @@ export const googleAuth = asyncHandler(async (req, res) => {
 export const verify2FALogin = asyncHandler(async (req, res) => {
   const { userId, token } = req.body;
 
-  const user = await User.findById(userId);
+  const userQuery = User.findById(userId);
+  const user = typeof userQuery?.select === 'function'
+    ? await userQuery.select('+twoFactorSecret')
+    : await userQuery;
   if (!user || !user.twoFactorEnabled) {
     throw new AppError('Invalid request', 400);
   }
@@ -785,7 +794,10 @@ export const setup2FA = asyncHandler(async (req, res) => {
 
 export const verifyAndEnable2FA = asyncHandler(async (req, res) => {
   const { token } = req.body;
-  const user = await User.findById(req.user.userId);
+  const userQuery = User.findById(req.user.userId);
+  const user = typeof userQuery?.select === 'function'
+    ? await userQuery.select('+twoFactorSecret')
+    : await userQuery;
 
   const verified = speakeasy.totp.verify({
     secret: user.twoFactorSecret,
@@ -816,11 +828,14 @@ export const activateTechnicianAccount = asyncHandler(async (req, res) => {
 
   const hashedToken = crypto.createHash('sha256').update(token).digest('hex');
 
-  const user = await User.findOne({
+  const techQuery = User.findOne({
     role: 'technician',
     'technicianProfile.invitationToken': hashedToken,
     'technicianProfile.invitationExpires': { $gt: Date.now() }
   });
+  const user = typeof techQuery?.select === 'function'
+    ? await techQuery.select('+technicianProfile.invitationToken +technicianProfile.invitationExpires')
+    : await techQuery;
 
   if (!user) {
     throw new AppError('Invitation token is invalid or has expired', 400);

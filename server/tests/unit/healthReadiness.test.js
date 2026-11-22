@@ -43,8 +43,10 @@ import healthRoutes, {
   handleLiveness,
   handleReadiness,
   handleDiagnostics,
+  handleVerificationHealth,
   setShuttingDown,
 } from '../../src/routes/healthRoutes.js';
+import Lease from '../../src/models/Lease.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -336,6 +338,106 @@ describe('TMS Phase 4B.2 & 4B.2A: Health & Readiness Reliability and Hardening S
       } finally {
         setShuttingDown(false);
       }
+    });
+
+    it('2.8 should return HTTP 503 and report DOWN when unmigrated leases exceed fallback budget', async () => {
+      Object.defineProperty(mongoose.connection, 'readyState', { value: 1, writable: true, configurable: true });
+      Object.defineProperty(mongoose.connection, 'db', {
+        value: { admin: () => ({ ping: jest.fn().mockResolvedValue({ ok: 1 }) }) },
+        writable: true,
+        configurable: true,
+      });
+
+      // Mock overflow status via Lease.countDocuments (2500 total, 1500 unmigrated > 1000 budget)
+      const countSpy = jest.spyOn(Lease, 'countDocuments');
+      countSpy
+        .mockResolvedValueOnce(2500)
+        .mockResolvedValueOnce(1500);
+
+      const req = createMockReq('/api/ready');
+      const res = createMockRes();
+
+      await handleReadiness(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.body.status).toBe('DOWN');
+      expect(res.body.components.qrCompatibility).toBeDefined();
+      expect(res.body.components.qrCompatibility.status).toBe('DOWN');
+      expect(res.body.components.qrCompatibility.compatibilityState).toBe('MIGRATION_REQUIRED_OVERFLOW_RISK');
+      expect(res.body.components.qrCompatibility.unmigratedLeases).toBe(1500);
+      expect(res.body.components.qrCompatibility.overflowCount).toBe(500);
+      expect(res.body.components.qrCompatibility.diagnostic).toContain('Migration required');
+
+      // Crucial: Must NEVER report FULLY_COMPATIBLE during overflow
+      expect(res.body.components.qrCompatibility.compatibilityState).not.toBe('FULLY_MIGRATED');
+      expect(res.body.components.qrCompatibility.isFullyCompatible).toBeUndefined();
+
+      // Zero token/secret or resident PII exposure (no actual token hex, pepper, passwords or tenant identity)
+      const bodyJson = JSON.stringify(res.body);
+      expect(bodyJson).not.toMatch(/secret|pepper|password|tenant|email|phone/i);
+
+      countSpy.mockRestore();
+    });
+
+    it('2.9 should recover readiness to HTTP 200 when all leases are migrated', async () => {
+      Object.defineProperty(mongoose.connection, 'readyState', { value: 1, writable: true, configurable: true });
+      Object.defineProperty(mongoose.connection, 'db', {
+        value: { admin: () => ({ ping: jest.fn().mockResolvedValue({ ok: 1 }) }) },
+        writable: true,
+        configurable: true,
+      });
+
+      // Mock fully migrated status (2500 total, 0 unmigrated)
+      const countSpy = jest.spyOn(Lease, 'countDocuments');
+      countSpy
+        .mockResolvedValueOnce(2500)
+        .mockResolvedValueOnce(0);
+
+      const req = createMockReq('/api/ready');
+      const res = createMockRes();
+
+      await handleReadiness(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.body.status).toBe('UP');
+      expect(res.body.components.qrCompatibility).toBeDefined();
+      expect(res.body.components.qrCompatibility.status).toBe('UP');
+      expect(res.body.components.qrCompatibility.compatibilityState).toBe('FULLY_MIGRATED');
+      expect(res.body.components.qrCompatibility.unmigratedLeases).toBe(0);
+
+      countSpy.mockRestore();
+    });
+
+    it('2.10 should verify /api/health/verification reports NOT_READY (HTTP 503) during QR overflow', async () => {
+      Object.defineProperty(mongoose.connection, 'readyState', { value: 1, writable: true, configurable: true });
+
+      const countSpy = jest.spyOn(Lease, 'countDocuments');
+      countSpy
+        .mockResolvedValueOnce(2000)
+        .mockResolvedValueOnce(1200);
+
+      const req = createMockReq('/api/health/verification');
+      const res = createMockRes();
+
+      await handleVerificationHealth(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.body.overallReadiness).toBe('NOT_READY');
+      expect(res.body.status).toBe('DOWN');
+      expect(res.body.qrCompatibility.status).toBe('DOWN');
+      expect(res.body.qrCompatibility.compatibilityState).toBe('MIGRATION_REQUIRED_OVERFLOW_RISK');
+
+      countSpy.mockRestore();
+    });
+
+    it('2.11 should ensure process liveness remains available (HTTP 200) regardless of QR migration status', () => {
+      const req = createMockReq('/api/health');
+      const res = createMockRes();
+
+      handleLiveness(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.body.status).toBe('UP');
     });
   });
 

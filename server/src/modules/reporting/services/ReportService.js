@@ -42,6 +42,10 @@ export class ReportService {
       throw new Error(`UNSUPPORTED_REPORT_TYPE: Report type '${reportType}' is not supported.`);
     }
 
+    if (role === 'tenant' || role === 'technician') {
+      throw new Error(`FORBIDDEN_REPORT_ACCESS: Role '${role}' is not authorized to generate reports.`);
+    }
+
     try {
       const result = await service.generate(filters, userId, role);
       const executionTimeMs = Date.now() - startTime;

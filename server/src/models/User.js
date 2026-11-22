@@ -106,9 +106,9 @@ const userSchema = new mongoose.Schema(
       invitationSentAt: Date,
       activatedAt: Date,
       lastLoginAt: Date,
-      invitationToken: String,
-      invitationExpires: Date,
-      invitationTokenExpires: Date,
+      invitationToken: { type: String, select: false },
+      invitationExpires: { type: Date, select: false },
+      invitationTokenExpires: { type: Date, select: false },
       deviceId: String,
       devicePlatform: { type: String, enum: ['ios', 'android', 'web', null], default: null },
       lastKnownLocation: String,
@@ -167,14 +167,14 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
-    emailVerificationToken: String,
-    emailVerificationExpires: Date,
+    emailVerificationToken: { type: String, select: false },
+    emailVerificationExpires: { type: Date, select: false },
     googleId: {
       type: String,
       default: null,
       index: true,
     },
-    twoFactorSecret: String,
+    twoFactorSecret: { type: String, select: false },
     stripeAccountId: {
       type: String,
       default: null,
@@ -199,8 +199,8 @@ const userSchema = new mongoose.Schema(
     kycLegacyUrls: [{
       type: String,
     }],
-    passwordResetToken: String,
-    passwordResetExpires: Date,
+    passwordResetToken: { type: String, select: false },
+    passwordResetExpires: { type: Date, select: false },
     // Profile V2.0 Extended & Versioning Fields (100% Backward Compatible)
     avatarVersion: { type: Number, default: 1 },
     avatarUpdatedAt: { type: Date, default: null },
@@ -286,6 +286,28 @@ const userSchema = new mongoose.Schema(
     timestamps: true,
   }
 );
+
+// Sanitize sensitive authentication tokens and secrets on serialization
+const sanitizeUserSerialization = (doc, ret) => {
+  if (ret) {
+    delete ret.password;
+    delete ret.twoFactorSecret;
+    delete ret.passwordResetToken;
+    delete ret.passwordResetExpires;
+    delete ret.emailVerificationToken;
+    delete ret.emailVerificationExpires;
+    if (ret.technicianProfile) {
+      delete ret.technicianProfile.invitationToken;
+      delete ret.technicianProfile.invitationExpires;
+      delete ret.technicianProfile.invitationTokenExpires;
+    }
+  }
+  return ret;
+};
+
+userSchema.set('toJSON', { transform: sanitizeUserSerialization });
+userSchema.set('toObject', { transform: sanitizeUserSerialization });
+
 
 // Index for fast queries
 userSchema.index({ email: 1 });

@@ -79,6 +79,8 @@ export default function MessagesPage() {
     const { 
         conversations: chatConversations, 
         messages: chatMessages, 
+        hasMoreMessages,
+        loadOlderMessages,
         activeChat, 
         setActiveChat, 
         typingUsers, 
@@ -608,6 +610,20 @@ export default function MessagesPage() {
 
                         {/* Messages Area */}
                         <div className="flex-1 overflow-y-auto px-5 py-5 space-y-4 scrollbar-thin scrollbar-thumb-border scrollbar-track-transparent">
+                            {hasMoreMessages && (
+                                <div className="flex justify-center pb-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const otherId = activeChat.user?._id || activeChat.user?.id || activeChat._id || activeChat.id;
+                                            if (otherId) loadOlderMessages(otherId);
+                                        }}
+                                        className="text-[11px] font-bold px-3.5 py-1.5 rounded-full bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground transition-all flex items-center gap-1.5 shadow-sm border border-border/40"
+                                    >
+                                        {t('messages.loadOlder', 'Load older messages')}
+                                    </button>
+                                </div>
+                            )}
                             {chatMessages.length === 0 ? (
                                 <div className="flex flex-col items-center justify-center h-full gap-4 opacity-30 select-none">
                                     <div className={cn('w-16 h-16 rounded-[1.5rem] flex items-center justify-center border border-border bg-muted/10')}>

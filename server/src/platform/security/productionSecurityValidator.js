@@ -22,8 +22,9 @@ const WEAK_ENCRYPTION_KEYS = [
 
 export const validateProductionSecurityConfig = () => {
   const nodeEnv = (process.env.NODE_ENV || '').toLowerCase();
-  if (nodeEnv !== 'production') {
-    // Non-production environments continue to work normally
+  const appEnv = (process.env.APP_ENV || nodeEnv).toLowerCase();
+  if (nodeEnv !== 'production' || appEnv === 'staging') {
+    // Non-production or staging environments continue to work normally
     return true;
   }
 
@@ -50,7 +51,20 @@ export const validateProductionSecurityConfig = () => {
     errors.push('DEMO_MODE: DEMO_MODE must not be set to true in production environment.');
   }
 
-  // 4. Real Verification Feature Provider Credential Checks when Enabled in Production
+  // 4. Property QR Pepper Validation in Production
+  const qrPepper = process.env.PROPERTY_QR_PEPPER;
+  if (!qrPepper) {
+    errors.push('PROPERTY_QR_PEPPER: Environment variable is missing in production. A dedicated high-entropy secret (minimum 32 characters) is required for Property QR pass generation.');
+  } else if (
+    qrPepper === 'TMS_SECURE_PROP_KEY_V1' ||
+    qrPepper.length < 32 ||
+    WEAK_ENCRYPTION_KEYS.includes(qrPepper.toLowerCase()) ||
+    WEAK_JWT_SECRETS.includes(qrPepper.toLowerCase())
+  ) {
+    errors.push('PROPERTY_QR_PEPPER: Production QR pepper is weak, using legacy placeholder constant, or shorter than 32 characters.');
+  }
+
+  // 5. Real Verification Feature Provider Credential Checks when Enabled in Production
   const checkFeature = (flagName, credsConfigured, categoryName) => {
     if (process.env[flagName] === 'true' && !credsConfigured) {
       errors.push(`${categoryName}: Feature is enabled (${flagName}=true) but production provider API credentials/URL are missing or invalid.`);
@@ -107,6 +121,26 @@ export const validateProductionSecurityConfig = () => {
     Boolean(config.SANCTION_PROVIDER_API_KEY && config.SANCTION_PROVIDER_URL),
     'SANCTION_PROVIDER'
   );
+
+  // 6. Transactional Email Provider Validation in Production
+  const resendApiKey = process.env.RESEND_API_KEY || config.RESEND_API_KEY;
+  if (!resendApiKey) {
+    errors.push('RESEND_API_KEY: Environment variable is missing in production. Transactional email delivery requires an active provider key.');
+  }
+
+  // 7. Persistent Private Storage Validation in Production
+  if (process.env.STORAGE_ALLOW_LOCAL === 'true') {
+    errors.push('STORAGE_ALLOW_LOCAL: Local disk storage override is strictly forbidden in production. S3 persistent storage is required.');
+  }
+  const s3Bucket = process.env.AWS_S3_BUCKET_NAME || process.env.S3_BUCKET_NAME;
+  if (!s3Bucket) {
+    errors.push('AWS_S3_BUCKET_NAME: S3 bucket name is missing in production. Persistent cloud storage is required.');
+  }
+  const s3AccessKey = process.env.AWS_ACCESS_KEY_ID;
+  const s3SecretKey = process.env.AWS_SECRET_ACCESS_KEY;
+  if (!s3AccessKey || !s3SecretKey) {
+    errors.push('AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY: AWS S3 credentials are missing in production.');
+  }
 
   if (errors.length > 0) {
     const errorMessage = `PRODUCTION SECURITY VALIDATION FAILED:\n- ${errors.join('\n- ')}`;

@@ -11,17 +11,21 @@ import { isLeaseAuthoritativelyActive } from '../utils/leaseLifecycle.js';
 import { isTenantRole, getAuthenticatedTenant } from '../utils/tenantHelper.js';
 
 import { getAuthenticatedUserId } from '../utils/managerHelper.js';
+import { normalizePagination, escapeRegex } from '../utils/paginationHelper.js';
 
 export const getAllTenants = asyncHandler(async (req, res) => {
-  const { page = 1, limit = 10, search, status, managedBy } = req.query;
+  const { search, status, managedBy } = req.query;
+  const { page, limit, skip } = normalizePagination(req.query, { defaultLimit: 10, maxLimit: 100 });
   const userId = getAuthenticatedUserId(req);
 
   const filter = {};
   
   // Scoping Logic: Managers only see their own managed tenants; Admin sees all (or filtered by managedBy)
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
   if (req.user?.role === 'manager') {
     filter.managedBy = userId;
-  } else if (req.user?.role === 'admin') {
+  } else if (isAdmin) {
     if (managedBy) filter.managedBy = managedBy;
   } else {
     filter.managedBy = userId;
@@ -29,18 +33,19 @@ export const getAllTenants = asyncHandler(async (req, res) => {
 
   if (status) filter.status = status;
   if (search) {
+    const safeSearch = escapeRegex(search.trim());
     filter.$or = [
-      { firstName: { $regex: search, $options: 'i' } },
-      { lastName: { $regex: search, $options: 'i' } },
-      { email: { $regex: search, $options: 'i' } },
+      { firstName: { $regex: safeSearch, $options: 'i' } },
+      { lastName: { $regex: safeSearch, $options: 'i' } },
+      { email: { $regex: safeSearch, $options: 'i' } },
     ];
   }
 
-  const skip = (page - 1) * limit;
+
 
   const tenants = await Tenant.find(filter)
     .skip(skip)
-    .limit(parseInt(limit))
+    .limit(limit)
     .populate('managedBy', 'firstName lastName email')
     .populate('leases');
 
@@ -50,8 +55,8 @@ export const getAllTenants = asyncHandler(async (req, res) => {
     success: true,
     data: tenants,
     pagination: {
-      page: parseInt(page),
-      limit: parseInt(limit),
+      page,
+      limit,
       total,
       pages: Math.ceil(total / limit),
     },
@@ -221,7 +226,9 @@ export const changeTenantStatus = asyncHandler(async (req, res) => {
 export const getTenantStats = asyncHandler(async (req, res) => {
   const userId = getAuthenticatedUserId(req);
   let filter = {};
-  if (req.user?.role !== 'admin') {
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+  if (!isAdmin) {
     filter.managedBy = userId;
   }
 
@@ -271,10 +278,11 @@ export const getMyTenantContext = asyncHandler(async (req, res) => {
     });
   }
 
-  // If no tenant record exists, resolve user-level bookings only
+  // If no tenant record exists, resolve user-level bookings only (bounded to recent 10)
   if (!tenant) {
     const userBookings = await Booking.find({ user: user._id })
       .sort({ createdAt: -1 })
+      .limit(10)
       .populate({
         path: 'property',
         select: 'name address city state zipCode images coverImage manager rentAmount depositAmount',
@@ -321,7 +329,7 @@ export const getMyTenantContext = asyncHandler(async (req, res) => {
     });
   }
 
-  // Find bookings strictly for this tenant / user
+  // Find recent bookings strictly for this tenant / user (bounded to 10)
   const userBookings = await Booking.find({
     $or: [
       { user: user._id },
@@ -329,6 +337,7 @@ export const getMyTenantContext = asyncHandler(async (req, res) => {
     ]
   })
     .sort({ createdAt: -1 })
+    .limit(10)
     .populate({
       path: 'property',
       select: 'name address city state zipCode images coverImage manager rentAmount depositAmount',
@@ -336,9 +345,10 @@ export const getMyTenantContext = asyncHandler(async (req, res) => {
     })
     .populate('manager', 'firstName lastName email phone avatar');
 
-  // Query ALL leases strictly for this authoritative tenant record
+  // Query leases strictly for this authoritative tenant record (bounded to recent 20)
   const allLeases = await Lease.find({ tenant: tenant._id })
     .sort({ createdAt: -1 })
+    .limit(20)
     .populate({
       path: 'property',
       select: 'name address city state zipCode type bedrooms bathrooms floor squareFeet rentAmount depositAmount amenities images coverImage manager',
@@ -411,4 +421,6 @@ export const getMyTenantContext = asyncHandler(async (req, res) => {
     },
   });
 });
+
+export const getTenantDashboard = getMyTenantContext;
 

@@ -945,6 +945,7 @@ export default function LeasesPage() {
   // Move-out requests state
   const [moveOuts, setMoveOuts] = useState([]);
   const [moveOutsLoading, setMoveOutsLoading] = useState(false);
+  const [activeMoveOutsTotal, setActiveMoveOutsTotal] = useState(0);
 
   // Modals state
   const [modal, setModal] = useState(null);
@@ -1001,14 +1002,25 @@ export default function LeasesPage() {
   const fetchMoveOuts = useCallback(async () => {
     try {
       setMoveOutsLoading(true);
-      const res = await leaseService.getMoveOutRequests();
-      setMoveOuts(res.data?.data || res.data || []);
+      const res = await leaseService.getMoveOutRequests({ limit: 100 });
+      const list = res.data?.data || res.data || [];
+      setMoveOuts(list);
+      const serverActiveCount = res.activeCount ?? res.data?.activeCount;
+      if (typeof serverActiveCount === 'number') {
+        setActiveMoveOutsTotal(serverActiveCount);
+      } else {
+        setActiveMoveOutsTotal(list.filter(m => m.moveOutStatus && m.moveOutStatus !== 'completed').length);
+      }
     } catch (e) {
       console.error('Failed to load move-outs:', e);
     } finally {
       setMoveOutsLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    fetchMoveOuts();
+  }, [fetchMoveOuts]);
 
   useEffect(() => {
     if (activeTab === 'all') fetchLeases();
@@ -1116,7 +1128,7 @@ export default function LeasesPage() {
   };
 
   const pendingRenewalsCount = renewals.filter(r => ['requested', 'under_review', 'pending', 'counter_offer'].includes(r.status)).length;
-  const activeMoveOutsCount = moveOuts.filter(m => m.moveOutStatus && m.moveOutStatus !== 'completed').length;
+  const activeMoveOutsCount = activeMoveOutsTotal;
 
   return (
     <div className="space-y-6 pb-8">

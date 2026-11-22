@@ -20,6 +20,7 @@ import { calculatePaymentBreakdown, recordVerifiedRevenue } from '../services/pl
 import { calculateNextPaymentDue } from '../utils/paymentSchedule.js';
 import { canLeasePayRent } from '../utils/leaseLifecycle.js';
 import { getAuthenticatedTenant, isTenantRole } from '../utils/tenantHelper.js';
+import { isManagerPropertyOwner, getAuthenticatedUserId, getManagerPropertyIds } from '../utils/managerHelper.js';
 import {
   isMockPaymentsEnabled,
   getRazorpayClient,
@@ -166,17 +167,16 @@ export const getMyPayments = asyncHandler(async (req, res) => {
 });
 
 
-import { getAuthenticatedUserId, getManagerPropertyIds } from '../utils/managerHelper.js';
+import { normalizePagination } from '../utils/paginationHelper.js';
 
 export const getAllPayments = asyncHandler(async (req, res) => {
-  const { page = 1, limit = 10, status, leaseId, tenantId, propertyId } = req.query;
+  const { status, leaseId, tenantId, propertyId } = req.query;
+  const { page, limit, skip } = normalizePagination(req.query, { defaultLimit: 10, maxLimit: 100 });
   const userId = getAuthenticatedUserId(req);
 
   const filter = {};
   if (status) filter.status = status;
   if (leaseId) filter.lease = leaseId;
-  if (tenantId) filter.tenant = tenantId;
-  if (propertyId) filter.property = propertyId;
   if (req.query.bill === 'null') {
     filter.$or = [
       { bill: null },
@@ -184,43 +184,69 @@ export const getAllPayments = asyncHandler(async (req, res) => {
     ];
   }
 
-  if (req.user?.role === 'manager') {
+  const reqUser = req.user;
+  const isSuperAdmin = reqUser?.isSuperAdmin === true || reqUser?.role === 'super_admin';
+  const isAdmin = isSuperAdmin || reqUser?.role === 'admin';
+  const isManager = reqUser?.role === 'manager';
+  const isTenant = isTenantRole(reqUser);
+
+  // ══ ROLE-BASED ACCESS SCOPING (VULN-4E-04) ══
+  if (isAdmin) {
+    if (tenantId) filter.tenant = tenantId;
+    if (propertyId) filter.property = propertyId;
+  } else if (isManager) {
     const propIds = await getManagerPropertyIds(userId);
     if (propIds.length === 0) {
       return res.status(200).json({
         success: true,
         data: [],
-        pagination: {
-          page: parseInt(page),
-          limit: parseInt(limit),
-          total: 0,
-          pages: 0,
-        },
+        pagination: { page, limit, total: 0, pages: 0 },
       });
     }
-    if (filter.property) {
-      if (!propIds.map(String).includes(String(filter.property))) {
+    if (propertyId) {
+      if (!propIds.map(String).includes(String(propertyId))) {
         return res.status(200).json({
           success: true,
           data: [],
-          pagination: {
-            page: parseInt(page),
-            limit: parseInt(limit),
-            total: 0,
-            pages: 0,
-          },
+          pagination: { page, limit, total: 0, pages: 0 },
         });
       }
+      filter.property = propertyId;
     } else {
       filter.property = { $in: propIds };
     }
-  }
+    if (tenantId) filter.tenant = tenantId;
+  } else if (isTenant) {
+    // Tenant identity resolution: fail closed if no tenant document exists
+    const { tenant } = await getAuthenticatedTenant(req);
+    if (!tenant) {
+      return res.status(200).json({
+        success: true,
+        data: [],
+        pagination: { page, limit, total: 0, pages: 0 },
+      });
+    }
 
-  const skip = (page - 1) * limit;
+    // Strict personal scope: tenant can only query their own payments
+    if (tenantId && String(tenantId) !== String(tenant._id)) {
+      return res.status(200).json({
+        success: true,
+        data: [],
+        pagination: { page, limit, total: 0, pages: 0 },
+      });
+    }
+
+    filter.tenant = tenant._id;
+    if (propertyId) filter.property = propertyId;
+  } else if (reqUser?.role === 'technician') {
+    throw new AppError('Forbidden: Technicians are not authorized to access payment records', 403);
+  } else {
+    throw new AppError('Forbidden: Access denied to payment records', 403);
+  }
 
   const payments = await Payment.find(filter)
     .skip(skip)
-    .limit(parseInt(limit))
+    .limit(limit)
     .populate('lease', 'leaseNumber')
     .populate('tenant', 'firstName lastName email')
     .populate('property', 'name address');
@@ -231,12 +257,7 @@ export const getAllPayments = asyncHandler(async (req, res) => {
   res.status(200).json({
     success: true,
     data: resolvedPayments,
-    pagination: {
-      page: parseInt(page),
-      limit: parseInt(limit),
-      total,
-      pages: Math.ceil(total / limit),
-    },
+    pagination: { page, limit, total, pages: Math.ceil(total / limit) },
   });
 });
 
@@ -251,18 +272,28 @@ export const getPaymentById = asyncHandler(async (req, res) => {
     throw new AppError('Payment not found', 404);
   }
 
-  if (req.user?.role === 'manager') {
+  const reqUser = req.user;
+  const isSuperAdmin = reqUser?.isSuperAdmin === true || reqUser?.role === 'super_admin';
+  const isAdmin = isSuperAdmin || reqUser?.role === 'admin';
+
+  if (isAdmin) {
+    // Admin authorized
+  } else if (reqUser?.role === 'manager') {
     const propIds = await getManagerPropertyIds(userId);
     const paymentPropId = payment.property?._id ? payment.property._id.toString() : payment.property?.toString();
-    if (paymentPropId && !propIds.map(String).includes(paymentPropId)) {
+    if (!paymentPropId || !propIds.map(String).includes(paymentPropId)) {
       throw new AppError('Forbidden: Access denied to this payment record', 403);
     }
-  } else if (isTenantRole(req.user)) {
+  } else if (isTenantRole(reqUser)) {
     const { tenant } = await getAuthenticatedTenant(req);
     const paymentTenantId = payment.tenant?._id ? payment.tenant._id.toString() : (payment.tenant ? payment.tenant.toString() : '');
     if (!tenant || paymentTenantId !== String(tenant._id)) {
       throw new AppError('Forbidden: Access denied to this payment record', 403);
     }
+  } else if (reqUser?.role === 'technician') {
+    throw new AppError('Forbidden: Technicians are not authorized to access payment records', 403);
+  } else {
+    throw new AppError('Forbidden: Access denied to this payment record', 403);
   }
 
   res.status(200).json({
@@ -276,13 +307,30 @@ export const getPaymentInvoice = asyncHandler(async (req, res) => {
   const payment = await Payment.findById(id).populate('lease');
   if (!payment) throw new AppError('Payment not found', 404);
 
-  // Authenticate ownership: tenants can only see their own payments
-  if (isTenantRole(req.user)) {
+  // Authenticate ownership: enforce strict role-based access control
+  const reqUser = req.user;
+  const isSuperAdmin = reqUser?.isSuperAdmin === true || reqUser?.role === 'super_admin';
+  const isAdmin = isSuperAdmin || reqUser?.role === 'admin';
+
+  if (isAdmin) {
+    // Admin authorized
+  } else if (reqUser?.role === 'manager') {
+    const userId = getAuthenticatedUserId(req);
+    const propIds = await getManagerPropertyIds(userId);
+    const paymentPropId = payment.property?._id ? payment.property._id.toString() : payment.property?.toString();
+    if (!paymentPropId || !propIds.map(String).includes(paymentPropId)) {
+      throw new AppError('Forbidden: Access denied to this invoice', 403);
+    }
+  } else if (isTenantRole(reqUser)) {
     const { tenant } = await getAuthenticatedTenant(req);
     const paymentTenantId = payment.tenant?._id ? payment.tenant._id.toString() : (payment.tenant ? payment.tenant.toString() : '');
     if (!tenant || paymentTenantId !== String(tenant._id)) {
       throw new AppError('Forbidden: Access denied to this invoice', 403);
     }
+  } else if (reqUser?.role === 'technician') {
+    throw new AppError('Forbidden: Technicians are not authorized to access invoices', 403);
+  } else {
+    throw new AppError('Forbidden: Access denied to this invoice', 403);
   }
 
   // 1. If payment has a linked bill, delegate to the Bill download flow
@@ -384,12 +432,23 @@ export const recordPayment = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { amountPaid, paymentDate, paymentMethod, reference, offlineApprovalId } = req.body;
 
+  // 1. Role verification: manager or admin required (defense-in-depth)
+  const callerRole = req.user?.role;
+  const isSuperAdmin = req.user?.isSuperAdmin === true || callerRole === 'super_admin';
+  const isAdmin = isSuperAdmin || callerRole === 'admin';
+  const isManager = callerRole === 'manager';
+
+  if (!isAdmin && !isManager) {
+    throw new AppError('Forbidden: Only managers and administrators can record manual payments', 403);
+  }
+
   // If an offline recovery approval ID is provided, route through atomic offline recovery settlement
   if (offlineApprovalId) {
     const { executeOfflineRecoverySettlementAtomic } = await import('../services/offlineSettlementService.js');
     const recoveryResult = await executeOfflineRecoverySettlementAtomic({
       approvalId: offlineApprovalId,
       executorUser: req.user,
+      expectedPaymentId: id,
     });
     return res.status(200).json({
       success: true,
@@ -398,9 +457,35 @@ export const recordPayment = asyncHandler(async (req, res) => {
     });
   }
 
+  if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+    throw new AppError('Payment not found', 404);
+  }
+
   const payment = await Payment.findById(id);
   if (!payment) {
     throw new AppError('Payment not found', 404);
+  }
+
+  // 2. Ownership & Property Management Enforcement for Managers
+  if (isManager && !isAdmin) {
+    const managerId = (req.user?.userId || req.user?._id || req.user?.id || '').toString();
+    let targetPropertyId = payment.property?._id || payment.property;
+
+    if (!targetPropertyId && payment.lease) {
+      const lease = await Lease.findById(payment.lease).select('property');
+      if (lease) targetPropertyId = lease.property?._id || lease.property;
+    }
+
+    if (!targetPropertyId) {
+      throw new AppError('Forbidden: Payment is not associated with an identifiable property', 403);
+    }
+
+    const isDirectPaymentOwner = Boolean(payment.owner && payment.owner.toString() === managerId);
+    const isOwnerOrManager = await isManagerPropertyOwner(targetPropertyId, managerId);
+
+    if (!isOwnerOrManager && !isDirectPaymentOwner) {
+      throw new AppError('Forbidden: You are not authorized to record payments for this property', 403);
+    }
   }
 
   if (payment.status === 'paid') {

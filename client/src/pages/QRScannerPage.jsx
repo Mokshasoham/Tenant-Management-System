@@ -365,9 +365,17 @@ export default function QRScannerPage() {
           const propRes = await propertyService.verifyPropertyPublic(propToken);
           const pData = propRes?.data?.data || propRes?.data;
           if (pData) {
+            if (!pData.isValid) {
+              setMaintenanceTicketData(null);
+              setAssetData(null);
+              setErrorMsg(`ACCESS REJECTED: Gate pass for ${pData.propertyName || 'Property'} is expired or invalid (Lease Status: ${pData.leaseStatus || 'Inactive'}). Entry denied.`);
+              setLoadingLookup(false);
+              return;
+            }
             setMaintenanceTicketData(null);
             setAssetData({
               isPropertyVerification: true,
+              isValid: true,
               propertyName: pData.propertyName,
               property: pData.location || `${pData.address}, ${pData.city}`,
               qrCode: pData.verificationId || propToken,

@@ -12,6 +12,8 @@ export const ChatProvider = ({ children }) => {
     const [socket, setSocket] = useState(null);
     const [conversations, setConversations] = useState([]);
     const [messages, setMessages] = useState([]);
+    const [hasMoreMessages, setHasMoreMessages] = useState(false);
+    const [oldestCursor, setOldestCursor] = useState(null);
     const [activeChat, setActiveChat] = useState(null);
     const [typingUsers, setTypingUsers] = useState({}); // userId -> boolean
     const [onlineUsers, setOnlineUsers] = useState({}); // userId -> boolean
@@ -122,9 +124,13 @@ export const ChatProvider = ({ children }) => {
         try {
             const res = await messageService.getMessages(otherUserId);
             setMessages(res.data || []);
+            setHasMoreMessages(Boolean(res.pagination?.hasMore));
+            setOldestCursor(res.pagination?.nextCursor || null);
         } catch (err) {
             console.error('Failed to fetch messages', err);
             setMessages([]);
+            setHasMoreMessages(false);
+            setOldestCursor(null);
             if (err?.response?.status === 403) {
                 setActiveChat(null);
             }
@@ -132,6 +138,23 @@ export const ChatProvider = ({ children }) => {
             setIsLoading(false);
         }
     }, []);
+
+    const loadOlderMessages = useCallback(async (otherUserId) => {
+        if (!oldestCursor || !hasMoreMessages) return;
+        try {
+            const res = await messageService.getMessages(otherUserId, { before: oldestCursor });
+            const older = res.data || [];
+            if (older.length > 0) {
+                setMessages((prev) => [...older, ...prev]);
+                setHasMoreMessages(Boolean(res.pagination?.hasMore));
+                setOldestCursor(res.pagination?.nextCursor || null);
+            } else {
+                setHasMoreMessages(false);
+            }
+        } catch (err) {
+            console.error('Failed to load older messages', err);
+        }
+    }, [oldestCursor, hasMoreMessages]);
 
     const fetchAvailableUsers = useCallback(async () => {
         setIsLoading(true);
@@ -192,6 +215,8 @@ export const ChatProvider = ({ children }) => {
             socket,
             conversations,
             messages,
+            hasMoreMessages,
+            loadOlderMessages,
             activeChat,
             setActiveChat,
             typingUsers,

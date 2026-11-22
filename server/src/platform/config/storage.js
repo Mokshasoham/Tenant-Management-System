@@ -24,8 +24,9 @@ export default {
   },
   hasS3Config,
   isProduction,
-  // Local disk storage is permitted in development and test environments, or when explicitly allowed via STORAGE_ALLOW_LOCAL
-  allowLocalStorage: process.env.STORAGE_ALLOW_LOCAL === 'true' || !isProduction,
+  // Local disk storage is strictly forbidden in production regardless of STORAGE_ALLOW_LOCAL.
+  // Permitted ONLY in non-production (development, test) environments.
+  allowLocalStorage: !isProduction && (process.env.STORAGE_ALLOW_LOCAL !== 'false'),
   uploadTimeoutMs: parseInt(process.env.S3_UPLOAD_TIMEOUT_MS || '10000', 10),
   maxFileSize: 10 * 1024 * 1024, // 10MB default
   allowedExtensions: ['.pdf', '.png', '.jpg', '.jpeg', '.docx']

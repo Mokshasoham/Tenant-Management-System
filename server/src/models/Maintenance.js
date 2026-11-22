@@ -327,4 +327,13 @@ maintenanceSchema.index({ property: 1 });
 maintenanceSchema.index({ status: 1 });
 maintenanceSchema.index({ priority: 1 });
 
+// Phase 4C.6: Compound index for manager property maintenance status count queries
+maintenanceSchema.index({ property: 1, status: 1 });
+
+// Phase 4C.6: Compound index for tenant maintenance status count queries
+maintenanceSchema.index({ requestedBy: 1, status: 1 });
+
+// Phase 4C.6: Compound index for tenant recent maintenance request listing sorted by recency
+maintenanceSchema.index({ requestedBy: 1, createdAt: -1 });
+
 export default mongoose.model('Maintenance', maintenanceSchema);

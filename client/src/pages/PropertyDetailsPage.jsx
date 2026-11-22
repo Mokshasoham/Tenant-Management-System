@@ -461,7 +461,7 @@ export default function PropertyDetailsPage() {
 
             // Check for existing booking — compare as strings to handle both ObjectId and plain string forms
             try {
-                const myBookings = await bookingService.getMyBookings();
+                const myBookings = await bookingService.getMyBookings({ propertyId: id, limit: 100 });
                 const current = myBookings.data.find(b => {
                     const propId = String(b.property?._id || b.property || '');
                     const matchesProp = propId === String(id);
@@ -717,7 +717,7 @@ export default function PropertyDetailsPage() {
             // 409 = existing pending/approved booking exists — find it and display state
             if (statusCode === 409 || errMsg.includes('already booked') || errMsg.includes('pending request')) {
                 try {
-                    const myBookings = await bookingService.getMyBookings();
+                    const myBookings = await bookingService.getMyBookings({ propertyId: id, limit: 100 });
                     const existing = myBookings.data.find(b => {
                         const propId = String(b.property?._id || b.property || '');
                         const matchesProp = propId === String(id);

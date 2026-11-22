@@ -382,7 +382,20 @@ class ComplianceLedgerService {
     const now = Date.now();
     const DAY_MS = 24 * 60 * 60 * 1000;
 
+    const shouldHalt = () => Boolean(
+      options?.abortSignal?.aborted || (typeof options?.isShuttingDown === 'function' ? options.isShuttingDown() : options?.isShuttingDown)
+    );
+
+    if (shouldHalt()) {
+      logger.warn('[ComplianceLedgerService] Recertification sweep skipped before starting due to abort signal or shutdown.');
+      return { skipped: true, reason: 'ABORTED' };
+    }
+
     for (const v of approvedVerifications) {
+      if (shouldHalt()) {
+        logger.warn('[ComplianceLedgerService] Recertification sweep halted at entity boundary due to abort signal or shutdown.');
+        break;
+      }
       try {
         const baseDate = v.complianceAudit?.lastRecertifiedAt || v.verifiedAt || v.updatedAt || v.createdAt;
         const ageDays = Math.floor((now - new Date(baseDate).getTime()) / DAY_MS);

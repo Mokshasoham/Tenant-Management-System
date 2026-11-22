@@ -10,6 +10,7 @@ import reportService from '../services/ReportService.js';
 import savedReportRepository from '../repositories/savedReportRepository.js';
 import exportManager from '../exporters/ExportManager.js';
 import exportQueue from '../queue/exportQueue.js';
+import ExportJob from '../models/ExportJob.js';
 
 const getUserId = (req) => req.user?.userId || req.user?._id || req.user?.id || null;
 
@@ -73,6 +74,7 @@ export const exportReportSync = asyncHandler(async (req, res) => {
 export const createExportJob = asyncHandler(async (req, res) => {
   const { reportType, filters = {}, format = 'pdf' } = req.body;
   const userId = getUserId(req);
+  const userRole = req.user?.role || null;
 
   if (!reportType) {
     return res.status(400).json({
@@ -81,7 +83,7 @@ export const createExportJob = asyncHandler(async (req, res) => {
     });
   }
 
-  const job = await exportQueue.createJob(userId, reportType, format, filters);
+  const job = await exportQueue.createJob(userId, reportType, format, filters, userRole);
 
   res.status(202).json({
     success: true,
@@ -92,13 +94,15 @@ export const createExportJob = asyncHandler(async (req, res) => {
 
 /**
  * GET /api/v1/reports/export/jobs/:id
- * Polls progress and status of a background export job.
+ * Polls progress and status of a background export job with strict user isolation.
  */
 export const getExportJobStatus = asyncHandler(async (req, res) => {
   const userId = getUserId(req);
   const { id } = req.params;
+  const userRole = req.user?.role;
+  const isGlobalAdmin = userRole === 'admin' || userRole === 'super_admin' || req.user?.isSuperAdmin === true;
 
-  const job = await exportQueue.getJob(id, userId);
+  const job = await ExportJob.findById(id).lean();
   if (!job) {
     return res.status(404).json({
       success: false,
@@ -106,9 +110,61 @@ export const getExportJobStatus = asyncHandler(async (req, res) => {
     });
   }
 
+  // Cross-user isolation: Only the job creator or a global admin can view/poll this export job
+  if (!isGlobalAdmin && job.userId?.toString() !== userId?.toString()) {
+    return res.status(403).json({
+      success: false,
+      error: { code: 'FORBIDDEN', message: 'You are not authorized to access this export job.' }
+    });
+  }
+
   res.status(200).json({
     success: true,
     data: job
+  });
+});
+
+/**
+ * GET /api/v1/reports/export/jobs/:id/download or /api/v1/reports/export/:id/download
+ * Downloads or retrieves the export artifact with strict user isolation.
+ */
+export const downloadExportJobArtifact = asyncHandler(async (req, res) => {
+  const userId = getUserId(req);
+  const { id } = req.params;
+  const userRole = req.user?.role;
+  const isGlobalAdmin = userRole === 'admin' || userRole === 'super_admin' || req.user?.isSuperAdmin === true;
+
+  const job = await ExportJob.findById(id).lean();
+  if (!job) {
+    return res.status(404).json({
+      success: false,
+      error: { code: 'NOT_FOUND', message: 'Export job not found.' }
+    });
+  }
+
+  // Cross-user isolation: Only the job creator or a global admin can download this export
+  if (!isGlobalAdmin && job.userId?.toString() !== userId?.toString()) {
+    return res.status(403).json({
+      success: false,
+      error: { code: 'FORBIDDEN', message: 'You are not authorized to download this export artifact.' }
+    });
+  }
+
+  if (job.status !== 'completed' || !job.downloadUrl) {
+    return res.status(400).json({
+      success: false,
+      error: { code: 'JOB_NOT_COMPLETED', message: 'Export artifact is not ready or has failed.' }
+    });
+  }
+
+  res.status(200).json({
+    success: true,
+    data: {
+      jobId: job._id,
+      downloadUrl: job.downloadUrl,
+      format: job.format,
+      fileSizeBytes: job.fileSizeBytes
+    }
   });
 });
 
@@ -202,6 +258,7 @@ export default {
   exportReportSync,
   createExportJob,
   getExportJobStatus,
+  downloadExportJobArtifact,
   getSavedReports,
   createSavedReport,
   toggleFavoriteReport,

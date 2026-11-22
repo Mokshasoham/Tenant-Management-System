@@ -109,6 +109,7 @@ export default function TenantDashboard({ user, navigate }) {
     const [unread, setUnread] = useState(0);
     const [expandedNotifs, setExpandedNotifs] = useState({});
     const [bookings, setBookings] = useState([]);
+    const [bookingTotal, setBookingTotal] = useState(0);
     const [autoPays, setAutoPays] = useState([]);
     const [feedbackEligibility, setFeedbackEligibility] = useState(null);
     const [loading, setLoading] = useState(true);
@@ -210,7 +211,11 @@ export default function TenantDashboard({ user, navigate }) {
                 if (maintRes.status === 'fulfilled') setMaintenance(maintRes.value?.data?.data || maintRes.value?.data || []);
                 if (notifRes.status === 'fulfilled') setNotifications(notifRes.value?.data?.data || notifRes.value?.data || []);
                 if (unreadRes.status === 'fulfilled') setUnread(unreadRes.value?.data?.count || 0);
-                if (bookingRes.status === 'fulfilled') setBookings(bookingRes.value?.data || []);
+                if (bookingRes.status === 'fulfilled') {
+                    const bData = bookingRes.value?.data || [];
+                    setBookings(bData);
+                    setBookingTotal(bookingRes.value?.pagination?.total ?? bData.length);
+                }
                 if (autoPayRes.status === 'fulfilled') setAutoPays(autoPayRes.value?.data?.data || autoPayRes.value?.data || []);
             } catch (e) { setError('Failed to load dashboard'); }
             finally { setLoading(false); }
@@ -1023,7 +1028,7 @@ export default function TenantDashboard({ user, navigate }) {
                                 <div>
                                     <h4 className="text-sm font-black text-foreground">{t('dashboard.activeBookingRequests', 'Active Booking Requests')}</h4>
                                     <p className="text-[10px] text-muted-foreground/60 mt-0.5 uppercase tracking-wider font-bold">
-                                        {t('dashboard.requestsInTotal', '{{count}} request(s) in total', { count: bookings.length })}
+                                        {t('dashboard.requestsInTotal', '{{count}} request(s) in total', { count: bookingTotal || bookings.length })}
                                     </p>
                                 </div>
                             </div>

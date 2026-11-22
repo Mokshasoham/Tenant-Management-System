@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "Production-grade tenant management system frontend",
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",

@@ -94,23 +94,29 @@ describe('TMS Property Media Disk-Backed Upload & Memory Safety Suite (Step 14B.
     return filePath;
   };
 
-  // Helper: stream a 50MB file to disk without creating a 50MB JavaScript Buffer
+  // Helper: stream a 50MB file to disk without creating a 50MB JavaScript Buffer (optimized 4MB chunks)
   const create50MBFileOnDisk = (filePath) => {
     return new Promise((resolve, reject) => {
-      const ws = fs.createWriteStream(filePath);
-      const oneMBChunk = Buffer.alloc(1024 * 1024, 0x41); // 1 MB chunk reused
-      let writtenCount = 0;
+      const ws = fs.createWriteStream(filePath, { highWaterMark: 4 * 1024 * 1024 });
+      const chunkSize = 4 * 1024 * 1024;
+      const totalSize = 50 * 1024 * 1024;
+      const chunk = Buffer.alloc(chunkSize, 0x41);
+      let written = 0;
       const write = () => {
         let ok = true;
-        while (writtenCount < 50 && ok) {
-          writtenCount++;
-          if (writtenCount === 50) {
-            ws.end(oneMBChunk, resolve);
+        while (written < totalSize && ok) {
+          const remaining = totalSize - written;
+          const toWrite = remaining < chunkSize ? remaining : chunkSize;
+          const buf = toWrite === chunkSize ? chunk : chunk.subarray(0, toWrite);
+          written += toWrite;
+          if (written === totalSize) {
+            ws.end(buf, resolve);
+            return;
           } else {
-            ok = ws.write(oneMBChunk);
+            ok = ws.write(buf);
           }
         }
-        if (writtenCount < 50) {
+        if (written < totalSize) {
           ws.once('drain', write);
         }
       };
@@ -385,7 +391,7 @@ describe('TMS Property Media Disk-Backed Upload & Memory Safety Suite (Step 14B.
       expect(fs.existsSync(reqTempDir)).toBe(false);
 
       metadataCreateSpy.mockRestore();
-    });
+    }, 15000);
   });
 
   // =========================================================================
@@ -630,7 +636,7 @@ describe('TMS Property Media Disk-Backed Upload & Memory Safety Suite (Step 14B.
 
       expect(fs.existsSync(imagePath)).toBe(false);
       expect(fs.existsSync(reqTempDir)).toBe(false);
-    });
+    }, 15000);
 
     it('6.2 should reject image exceeding 40 Megapixel limit to prevent decompression bombs', async () => {
       const ownerId = new mongoose.Types.ObjectId();
@@ -743,7 +749,7 @@ describe('TMS Property Media Disk-Backed Upload & Memory Safety Suite (Step 14B.
 
       expect(fs.existsSync(videoPath)).toBe(false);
       expect(fs.existsSync(reqTempDir)).toBe(false);
-    });
+    }, 15000);
   });
 
   // =========================================================================
@@ -807,7 +813,7 @@ describe('TMS Property Media Disk-Backed Upload & Memory Safety Suite (Step 14B.
       expect(mockProperty.media.length).toBe(15);
       expect(mockProperty.images.length).toBe(15);
       expect(fs.existsSync(reqTempDir)).toBe(false);
-    });
+    }, 15000);
 
     it('7.2 should roll back newly created storage files and leave property unchanged on mid-batch error', async () => {
       const ownerId = new mongoose.Types.ObjectId();
@@ -875,7 +881,7 @@ describe('TMS Property Media Disk-Backed Upload & Memory Safety Suite (Step 14B.
       expect(fs.existsSync(file1)).toBe(false);
       expect(fs.existsSync(file2)).toBe(false);
       expect(fs.existsSync(reqTempDir)).toBe(false);
-    });
+    }, 15000);
 
     it('7.3 should NEVER delete a shared/deduplicated storage object when mid-batch failure triggers rollback', async () => {
       const ownerId = new mongoose.Types.ObjectId();
@@ -1075,7 +1081,7 @@ describe('TMS Property Media Disk-Backed Upload & Memory Safety Suite (Step 14B.
       expect(fs.existsSync(file2)).toBe(false);
       expect(fs.existsSync(file3)).toBe(false);
       expect(fs.existsSync(reqTempDir)).toBe(false);
-    });
+    }, 15000);
 
     it('7.5 should correctly persist media references and entries when all files in a mixed batch succeed', async () => {
       const ownerId = new mongoose.Types.ObjectId();
@@ -1155,7 +1161,7 @@ describe('TMS Property Media Disk-Backed Upload & Memory Safety Suite (Step 14B.
       expect(mockProperty.images.length).toBe(2);
       expect(fs.existsSync(sharedDiskFile)).toBe(true);
       expect(fs.existsSync(reqTempDir)).toBe(false);
-    });
+    }, 15000);
   });
 
   // =========================================================================

@@ -110,16 +110,39 @@ export const getOccupancyStats = asyncHandler(async (req, res) => {
 
     if (req.user?.role === 'manager') {
         const propIds = await getManagerPropertyIds(userId);
+        if (propIds.length === 0) {
+            return res.status(200).json({
+                success: true,
+                data: { total: 0, occupied: 0, available: 0, maintenance: 0, occupancyRate: 0 },
+            });
+        }
         filter = { _id: { $in: propIds } };
     }
 
-    const [total, occupied, available, maintenance] = await Promise.all([
-        Property.countDocuments(filter),
-        Property.countDocuments({ ...filter, status: 'occupied' }),
-        Property.countDocuments({ ...filter, status: 'available' }),
-        Property.countDocuments({ ...filter, status: 'maintenance' }),
+    const matchStage = Object.keys(filter).length > 0 ? [{ $match: filter }] : [];
+    const stats = await Property.aggregate([
+        ...matchStage,
+        {
+            $group: {
+                _id: null,
+                total: { $sum: 1 },
+                occupied: {
+                    $sum: { $cond: [{ $eq: ['$status', 'occupied'] }, 1, 0] }
+                },
+                available: {
+                    $sum: { $cond: [{ $eq: ['$status', 'available'] }, 1, 0] }
+                },
+                maintenance: {
+                    $sum: { $cond: [{ $eq: ['$status', 'maintenance'] }, 1, 0] }
+                }
+            }
+        }
     ]);
 
+    const total = stats[0]?.total || 0;
+    const occupied = stats[0]?.occupied || 0;
+    const available = stats[0]?.available || 0;
+    const maintenance = stats[0]?.maintenance || 0;
     const rate = total > 0 ? Math.round((occupied / total) * 100) : 0;
 
     res.status(200).json({
@@ -128,8 +151,10 @@ export const getOccupancyStats = asyncHandler(async (req, res) => {
     });
 });
 
+export const getOccupancyRate = getOccupancyStats;
+
 export const getPaymentCollectionRate = asyncHandler(async (req, res) => {
-    const months = 6;
+    const months = parseInt(req.query.months) || 12;
     const results = [];
     const now = new Date();
     const userId = getAuthenticatedUserId(req);
@@ -151,25 +176,70 @@ export const getPaymentCollectionRate = asyncHandler(async (req, res) => {
         }
     }
 
+    const earliestFrom = new Date(now.getFullYear(), now.getMonth() - (months - 1), 1);
+    const latestTo = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+
+    const baseFilter = { dueDate: { $gte: earliestFrom, $lt: latestTo } };
+    if (propIds) {
+        baseFilter.property = { $in: propIds };
+    }
+
+    // Timezone offset string for accurate month boundaries in MongoDB date aggregation
+    const off = -now.getTimezoneOffset();
+    const sign = off >= 0 ? '+' : '-';
+    const absMinutes = Math.abs(off);
+    const tzHours = String(Math.floor(absMinutes / 60)).padStart(2, '0');
+    const tzMinutes = String(absMinutes % 60).padStart(2, '0');
+    const tzOffsetString = `${sign}${tzHours}:${tzMinutes}`;
+
+    const collectionAgg = await Payment.aggregate([
+        { $match: baseFilter },
+        {
+            $group: {
+                _id: {
+                    year: { $year: { date: '$dueDate', timezone: tzOffsetString } },
+                    month: { $month: { date: '$dueDate', timezone: tzOffsetString } }
+                },
+                total: { $sum: 1 },
+                paid: {
+                    $sum: { $cond: [{ $eq: ['$status', 'paid'] }, 1, 0] }
+                },
+                totalAmount: { $sum: { $ifNull: ['$amount', 0] } },
+                paidAmount: {
+                    $sum: {
+                        $cond: [
+                            { $eq: ['$status', 'paid'] },
+                            { $ifNull: ['$amountPaid', { $ifNull: ['$amount', 0] }] },
+                            0
+                        ]
+                    }
+                }
+            }
+        }
+    ]);
+
+    const monthMap = new Map();
+    for (const item of (collectionAgg || [])) {
+        if (item._id && item._id.year && item._id.month) {
+            const key = `${item._id.year}-${item._id.month}`;
+            monthMap.set(key, item);
+        }
+    }
+
     for (let i = months - 1; i >= 0; i--) {
         const from = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        const to = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
+        const key = `${from.getFullYear()}-${from.getMonth() + 1}`;
+        const item = monthMap.get(key);
 
-        const baseFilter = { dueDate: { $gte: from, $lt: to } };
-        if (propIds) {
-            baseFilter.property = { $in: propIds };
-        }
-
-        const [paid, total] = await Promise.all([
-            Payment.countDocuments({ ...baseFilter, status: 'paid' }),
-            Payment.countDocuments(baseFilter),
-        ]);
+        const paid = item ? item.paid : 0;
+        const total = item ? item.total : 0;
+        const rate = total > 0 ? Math.round((paid / total) * 100) : 0;
 
         results.push({
             month: from.toLocaleDateString('en-US', { month: 'short', year: '2-digit' }),
             paid,
             total,
-            rate: total > 0 ? Math.round((paid / total) * 100) : 0,
+            rate,
         });
     }
 
@@ -192,7 +262,8 @@ export const getPaymentCollectionRate = asyncHandler(async (req, res) => {
  * 6. Interactive Previews: Returns top 5 actionable records for each category with tenant/property/financial details and deep-links.
  */
 async function computeLeaseActionCenterMetrics({ propIds = null }) {
-    const now = new Date();
+    try {
+        const now = new Date();
     const sevenDaysFromNow = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
     const propFilter = propIds ? { property: { $in: propIds } } : {};
 
@@ -537,6 +608,23 @@ async function computeLeaseActionCenterMetrics({ propIds = null }) {
             dues: expiredDuesPreviews
         }
     };
+    } catch (err) {
+        return {
+            pendingRenewalRequests: 0,
+            pendingMoveOutRequests: 0,
+            leasesExpiringWithin7Days: 0,
+            expiredLeases: 0,
+            outstandingPaymentsOnExpiredLeasesCount: 0,
+            outstandingPaymentsOnExpiredLeasesAmount: 0,
+            previews: {
+                renewalRequests: [],
+                moveOutRequests: [],
+                expiringSoon: [],
+                expiredLeases: [],
+                expiredDues: []
+            }
+        };
+    }
 }
 
 export const getSummaryStats = asyncHandler(async (req, res) => {
@@ -586,29 +674,116 @@ export const getSummaryStats = asyncHandler(async (req, res) => {
             });
         }
 
-        // 1. Property stats
-        const [
-            totalProperties,
-            availableProperties,
-            occupiedProperties,
-            maintenanceProperties
-        ] = await Promise.all([
-            Property.countDocuments({ _id: { $in: propIds } }),
-            Property.countDocuments({ _id: { $in: propIds }, status: 'available' }),
-            Property.countDocuments({ _id: { $in: propIds }, status: 'occupied' }),
-            Property.countDocuments({ _id: { $in: propIds }, status: 'maintenance' })
+        // 1. Property stats via aggregation
+        const propStatsPromise = Property.aggregate([
+            { $match: { _id: { $in: propIds } } },
+            {
+                $group: {
+                    _id: null,
+                    totalProperties: { $sum: 1 },
+                    availableProperties: {
+                        $sum: { $cond: [{ $eq: ['$status', 'available'] }, 1, 0] }
+                    },
+                    occupiedProperties: {
+                        $sum: { $cond: [{ $eq: ['$status', 'occupied'] }, 1, 0] }
+                    },
+                    maintenanceProperties: {
+                        $sum: { $cond: [{ $eq: ['$status', 'maintenance'] }, 1, 0] }
+                    }
+                }
+            }
         ]);
 
-        // 2. Tenants count (via managedBy or Leases or Bookings on manager's properties)
-        const leasesOnProps = await Lease.find({ property: { $in: propIds } }).select('tenant status endDate moveOutStatus').lean();
-        const leaseTenantIds = leasesOnProps.map(l => l.tenant).filter(Boolean);
-        const bookingsOnProps = await Booking.find({ property: { $in: propIds } }).select('user status').lean();
-        const pendingBookingsCount = bookingsOnProps.filter(b => b.status === 'pending').length;
+        // 2. Leases & Bookings stats via in-database aggregation
+        const leaseStatsPromise = Lease.aggregate([
+            { $match: { property: { $in: propIds } } },
+            {
+                $group: {
+                    _id: null,
+                    totalLeases: { $sum: 1 },
+                    activeLeases: {
+                        $sum: { $cond: [{ $in: ['$status', ['active', 'signed']] }, 1, 0] }
+                    }
+                }
+            }
+        ]);
 
+        const leaseDistinctTenantsPromise = Lease.distinct('tenant', { property: { $in: propIds } });
+        const pendingBookingsPromise = Booking.countDocuments({ property: { $in: propIds }, status: 'pending' });
+
+        // 3. Payments via consolidated in-database aggregation
+        const paymentSummaryPromise = Payment.aggregate([
+            { $match: { property: { $in: propIds } } },
+            {
+                $group: {
+                    _id: null,
+                    totalPayments: { $sum: 1 },
+                    paidPayments: {
+                        $sum: { $cond: [{ $eq: ['$status', 'paid'] }, 1, 0] }
+                    },
+                    pendingPayments: {
+                        $sum: { $cond: [{ $eq: ['$status', 'pending'] }, 1, 0] }
+                    },
+                    overduePayments: {
+                        $sum: { $cond: [{ $eq: ['$status', 'overdue'] }, 1, 0] }
+                    },
+                    totalRevenue: {
+                        $sum: {
+                            $cond: [
+                                { $eq: ['$status', 'paid'] },
+                                { $ifNull: ['$amountPaid', { $ifNull: ['$amount', 0] }] },
+                                0
+                            ]
+                        }
+                    },
+                    pendingPaymentsAmount: {
+                        $sum: {
+                            $cond: [
+                                { $in: ['$status', ['pending', 'overdue']] },
+                                { $ifNull: ['$amount', 0] },
+                                0
+                            ]
+                        }
+                    }
+                }
+            }
+        ]);
+
+        // 4. Maintenance
+        const openMaintenancePromise = Maintenance.countDocuments({ property: { $in: propIds }, status: { $in: ['open', 'in_progress'] } });
+        const maintenanceByCategoryPromise = Maintenance.aggregate([
+            { $match: { property: { $in: propIds } } },
+            { $group: { _id: '$category', count: { $sum: 1 } } }
+        ]);
+
+        // 5. Authoritative Lease Action Center Metrics & Previews (scoped to manager's properties)
+        const actionCenterPromise = computeLeaseActionCenterMetrics({ propIds });
+
+        const [
+            propStats,
+            leaseStats,
+            leaseTenantIds,
+            pendingBookingsCount,
+            paymentSummary,
+            openMaintenance,
+            maintenanceByCategory,
+            actionCenter
+        ] = await Promise.all([
+            propStatsPromise,
+            leaseStatsPromise,
+            leaseDistinctTenantsPromise,
+            pendingBookingsPromise,
+            paymentSummaryPromise,
+            openMaintenancePromise,
+            maintenanceByCategoryPromise,
+            actionCenterPromise
+        ]);
+
+        const validTenantIds = (leaseTenantIds || []).filter(Boolean);
         const tenantQuery = {
             $or: [
                 { managedBy: { $in: userIds } },
-                { _id: { $in: leaseTenantIds } }
+                { _id: { $in: validTenantIds } }
             ]
         };
         const [totalTenants, activeTenants] = await Promise.all([
@@ -616,46 +791,21 @@ export const getSummaryStats = asyncHandler(async (req, res) => {
             Tenant.countDocuments({ ...tenantQuery, status: 'active' })
         ]);
 
-        // 3. Leases
-        const activeLeases = leasesOnProps.filter(l => l.status === 'active' || l.status === 'signed').length;
+        const totalProperties = propStats[0]?.totalProperties || 0;
+        const availableProperties = propStats[0]?.availableProperties || 0;
+        const occupiedProperties = propStats[0]?.occupiedProperties || 0;
+        const maintenanceProperties = propStats[0]?.maintenanceProperties || 0;
 
-        // 4. Payments
-        const [
-            totalPayments,
-            paidPayments,
-            pendingPayments,
-            overduePayments,
-            revenueAgg,
-            pendingAmountAgg
-        ] = await Promise.all([
-            Payment.countDocuments({ property: { $in: propIds } }),
-            Payment.countDocuments({ property: { $in: propIds }, status: 'paid' }),
-            Payment.countDocuments({ property: { $in: propIds }, status: 'pending' }),
-            Payment.countDocuments({ property: { $in: propIds }, status: 'overdue' }),
-            Payment.aggregate([
-                { $match: { property: { $in: propIds }, status: 'paid' } },
-                { $group: { _id: null, total: { $sum: { $ifNull: ['$amountPaid', '$amount'] } } } }
-            ]),
-            Payment.aggregate([
-                { $match: { property: { $in: propIds }, status: { $in: ['pending', 'overdue'] } } },
-                { $group: { _id: null, total: { $sum: '$amount' } } }
-            ])
-        ]);
+        const totalLeases = leaseStats[0]?.totalLeases || 0;
+        const activeLeases = leaseStats[0]?.activeLeases || 0;
 
-        // 5. Maintenance
-        const [openMaintenance, maintenanceByCategory] = await Promise.all([
-            Maintenance.countDocuments({ property: { $in: propIds }, status: { $in: ['open', 'in_progress'] } }),
-            Maintenance.aggregate([
-                { $match: { property: { $in: propIds } } },
-                { $group: { _id: '$category', count: { $sum: 1 } } }
-            ])
-        ]);
+        const totalPayments = paymentSummary[0]?.totalPayments || 0;
+        const paidPayments = paymentSummary[0]?.paidPayments || 0;
+        const pendingPayments = paymentSummary[0]?.pendingPayments || 0;
+        const overduePayments = paymentSummary[0]?.overduePayments || 0;
+        const totalRevenue = paymentSummary[0]?.totalRevenue || 0;
+        const pendingPaymentsAmount = paymentSummary[0]?.pendingPaymentsAmount || 0;
 
-        // 6. Authoritative Lease Action Center Metrics & Previews (scoped to manager's properties)
-        const actionCenter = await computeLeaseActionCenterMetrics({ propIds });
-
-        const totalRevenue = revenueAgg[0]?.total || 0;
-        const pendingPaymentsAmount = pendingAmountAgg[0]?.total || 0;
         const occupancyTotal = occupiedProperties + availableProperties;
         const occupancyRate = occupancyTotal > 0 ? Math.round((occupiedProperties / occupancyTotal) * 100) : 0;
 
@@ -670,7 +820,7 @@ export const getSummaryStats = asyncHandler(async (req, res) => {
                 activeTenants: activeTenants || totalTenants,
                 totalTenants,
                 bookingRequests: pendingBookingsCount,
-                totalLeases: leasesOnProps.length,
+                totalLeases,
                 activeLeases,
                 totalPayments,
                 paidPayments,
@@ -697,25 +847,49 @@ export const getSummaryStats = asyncHandler(async (req, res) => {
 
     // Admin branch (Portfolio-wide calculation)
     const [
-        totalProperties, totalTenants, totalLeases, totalPayments,
-        paidPayments, overduePayments, openMaintenance,
-        totalRevenue,
+        totalProperties, totalTenants, totalLeases,
+        paymentSummary,
+        openMaintenance,
         maintenanceByCategory,
         actionCenter
     ] = await Promise.all([
         Property.countDocuments(),
         Tenant.countDocuments({ status: 'active' }),
         Lease.countDocuments({ status: 'active' }),
-        Payment.countDocuments(),
-        Payment.countDocuments({ status: 'paid' }),
-        Payment.countDocuments({ status: 'overdue' }),
+        Payment.aggregate([
+            {
+                $group: {
+                    _id: null,
+                    totalPayments: { $sum: 1 },
+                    paidPayments: {
+                        $sum: { $cond: [{ $eq: ['$status', 'paid'] }, 1, 0] }
+                    },
+                    overduePayments: {
+                        $sum: { $cond: [{ $eq: ['$status', 'overdue'] }, 1, 0] }
+                    },
+                    totalRevenue: {
+                        $sum: {
+                            $cond: [
+                                { $eq: ['$status', 'paid'] },
+                                { $ifNull: ['$amountPaid', { $ifNull: ['$amount', 0] }] },
+                                0
+                            ]
+                        }
+                    }
+                }
+            }
+        ]),
         Maintenance.countDocuments({ status: { $in: ['open', 'in_progress'] } }),
-        Payment.aggregate([{ $match: { status: 'paid' } }, { $group: { _id: null, total: { $sum: '$amountPaid' } } }]),
         Maintenance.aggregate([
             { $group: { _id: '$category', count: { $sum: 1 } } }
         ]),
         computeLeaseActionCenterMetrics({ propIds: null })
     ]);
+
+    const totalPayments = paymentSummary[0]?.totalPayments || 0;
+    const paidPayments = paymentSummary[0]?.paidPayments || 0;
+    const overduePayments = paymentSummary[0]?.overduePayments || 0;
+    const totalRevenue = paymentSummary[0]?.totalRevenue || 0;
 
     res.status(200).json({
         success: true,
@@ -729,8 +903,8 @@ export const getSummaryStats = asyncHandler(async (req, res) => {
             paidPayments,
             pendingPayments: overduePayments,
             openMaintenance,
-            totalRevenue: totalRevenue[0]?.total || 0,
-            monthlyCollections: totalRevenue[0]?.total || 0,
+            totalRevenue,
+            monthlyCollections: totalRevenue,
             maintenanceByCategory: maintenanceByCategory.map(c => ({
                 category: c._id || 'other',
                 count: c.count
@@ -745,6 +919,8 @@ export const getSummaryStats = asyncHandler(async (req, res) => {
         },
     });
 });
+
+export const getManagerDashboardStats = getSummaryStats;
 
 export const getTopProperties = asyncHandler(async (req, res) => {
     const userId = getAuthenticatedUserId(req);

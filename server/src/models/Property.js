@@ -134,6 +134,7 @@ const propertySchema = new mongoose.Schema(
     // Ratings & reviews summary
     rating: { type: Number, default: 0, min: 0, max: 5 },
     reviewCount: { type: Number, default: 0 },
+    ratingSyncVersion: { type: Number, default: 0 },
     verifiedReviewCount: { type: Number, default: 0 },
     ratingBreakdown: {
       propertyCondition: { type: Number, default: 0 },
@@ -289,12 +290,19 @@ propertySchema.virtual('displayStatus').get(function() {
 propertySchema.index({ owner: 1 });
 propertySchema.index({ manager: 1 });
 propertySchema.index({ status: 1 });
-propertySchema.index({ publishStatus: 1 });
+// Note: publishStatus is indexed on the field definition (line 201); duplicate declaration removed
 propertySchema.index({ type: 1 });
 propertySchema.index({ 'location.lat': 1, 'location.lng': 1 });
-propertySchema.index({ geo: '2dsphere' });
+propertySchema.index({ geo: '2dsphere' }); // Preserved authoritative geospatial index
 propertySchema.index({ rentAmount: 1 });
 propertySchema.index({ city: 1 });
+
+// Phase 4C.6: Compound indexes for manager/owner occupancy analytics and status filtering
+propertySchema.index({ manager: 1, status: 1 });
+propertySchema.index({ owner: 1, status: 1 });
+
+// Phase 4C.6: Compound index for public catalog queries and recommendation candidate selection (visibility & recency)
+propertySchema.index({ publishStatus: 1, isDeleted: 1, createdAt: -1 });
 
 // Slug generation hook
 propertySchema.pre('save', function (next) {

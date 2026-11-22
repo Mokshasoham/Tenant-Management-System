@@ -1,6 +1,7 @@
 import { jest, describe, beforeAll, afterAll, it, expect } from '@jest/globals';
 import mongoose from 'mongoose';
 import config from '../../../src/config/config.js';
+import { safeConnectTestDb, safeDisconnectTestDb } from '../../helpers/testDbGuard.js';
 import User from '../../../src/models/User.js';
 import Verification from '../../../src/models/Verification.js';
 import aadhaarVerificationService from '../../../src/services/aadhaarVerificationService.js';
@@ -20,7 +21,7 @@ describe('Phase 3.6.4 Real Aadhaar Verification Unit & Integration Tests', () =>
     config.REAL_AADHAAR_VERIFICATION = false;
 
     if (mongoose.connection.readyState === 0) {
-      await mongoose.connect(config.MONGODB_URI);
+      await safeConnectTestDb();
     }
     await seedVerificationDefaults();
 

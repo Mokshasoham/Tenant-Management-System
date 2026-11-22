@@ -11,12 +11,13 @@ export class ExportQueue {
   /**
    * Enqueues a new background export job.
    */
-  async createJob(userId, reportType, format, filters = {}) {
+  async createJob(userId, reportType, format, filters = {}, role = null) {
     const job = await ExportJob.create({
       userId,
       reportType,
       format,
       filters,
+      role,
       status: 'pending',
       progress: 0
     });

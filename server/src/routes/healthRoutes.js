@@ -4,6 +4,7 @@ import container from '../platform/container.js';
 import schedulerRegistry from '../platform/scheduler/SchedulerRegistry.js';
 import { PLATFORM_VERSION, APPLICATION_VERSION, NODE_VERSION, GIT_COMMIT, BUILD_TIME, ENVIRONMENT } from '../platform/version.js';
 import getVerificationHealthDiagnostics from '../platform/security/verificationHealthDiagnostic.js';
+import { checkLegacyQrCompatibilityStatus } from '../services/propertyQrService.js';
 import { sanitizeErrorMessage } from '../config/database.js';
 import logger from '../utils/logger.js';
 
@@ -104,7 +105,44 @@ export const handleReadiness = async (req, res) => {
     storageHealth = { status: 'DOWN', latencyMs: 0, lastChecked: new Date().toISOString(), version: PLATFORM_VERSION, details: {} };
   }
 
-  const isReady = dbHealth.status === 'UP' && cacheHealth.status === 'UP' && storageHealth.status === 'UP';
+  let qrHealth = { status: 'UP' };
+  if (dbHealth.status === 'UP') {
+    try {
+      const qrStatus = await checkLegacyQrCompatibilityStatus();
+      if (qrStatus && qrStatus.hasUnmigratedOverflow) {
+        qrHealth = {
+          status: 'DOWN',
+          compatibilityState: qrStatus.compatibilityState,
+          unmigratedLeases: qrStatus.unmigratedLeases,
+          fallbackBudget: qrStatus.fallbackBudget,
+          overflowCount: qrStatus.overflowCount,
+          diagnostic: 'Migration required: unmigrated leases exceed real-time fallback budget. Run batch migration.'
+        };
+      } else if (qrStatus) {
+        qrHealth = {
+          status: 'UP',
+          compatibilityState: qrStatus.compatibilityState,
+          unmigratedLeases: qrStatus.unmigratedLeases,
+          fallbackBudget: qrStatus.fallbackBudget
+        };
+      }
+    } catch (qrErr) {
+      logger.debug(`[Health/Readiness] QR compatibility check skipped: ${qrErr.message}`);
+    }
+  }
+
+  let emailHealth = { status: 'UP' };
+  try {
+    const { getEmailServiceHealth } = await import('../services/emailProvider.js');
+    emailHealth = getEmailServiceHealth();
+  } catch (emailErr) {
+    logger.debug(`[Health/Readiness] Email health check skipped: ${emailErr.message}`);
+  }
+
+  const isProduction = (process.env.NODE_ENV || '').toLowerCase() === 'production';
+  const isEmailPassing = isProduction ? (emailHealth.status === 'UP') : true;
+
+  const isReady = dbHealth.status === 'UP' && cacheHealth.status === 'UP' && storageHealth.status === 'UP' && qrHealth.status === 'UP' && isEmailPassing;
   const statusCode = isReady ? 200 : 503;
 
   res.status(statusCode).json({
@@ -115,7 +153,8 @@ export const handleReadiness = async (req, res) => {
     components: {
       database: dbHealth,
       cache: { status: cacheHealth.status === 'UP' ? 'UP' : 'DOWN' },
-      storage: { status: storageHealth.status === 'UP' ? 'UP' : 'DOWN' }
+      storage: { status: storageHealth.status === 'UP' ? 'UP' : 'DOWN' },
+      qrCompatibility: qrHealth
     }
   });
 };
@@ -130,6 +169,12 @@ export const handleDiagnostics = async (req, res) => {
   let storageHealth = { status: 'UP', latencyMs: 0, lastChecked: new Date().toISOString(), version: PLATFORM_VERSION, details: {} };
   let jobsHealth = { status: 'UP', latencyMs: 0, lastChecked: new Date().toISOString(), version: PLATFORM_VERSION, details: {} };
   let schedulersHealth = { status: 'UP', count: 0, schedulers: [] };
+  let emailHealth = { status: 'UP', configured: false, provider: 'none' };
+
+  try {
+    const { getEmailServiceHealth } = await import('../services/emailProvider.js');
+    emailHealth = getEmailServiceHealth();
+  } catch {}
 
   try {
     const cache = container.resolveCache();
@@ -167,6 +212,7 @@ export const handleDiagnostics = async (req, res) => {
       database: dbHealth,
       cache: { status: cacheHealth.status === 'UP' ? 'UP' : 'DOWN' },
       storage: { status: storageHealth.status === 'UP' ? 'UP' : 'DOWN' },
+      email: emailHealth,
       jobs: { status: jobsHealth.status === 'UP' ? 'UP' : 'DOWN' },
       schedulers: { status: schedulersHealth.status === 'UP' ? 'UP' : 'DOWN', count: schedulersHealth.count || 0 }
     }
@@ -175,9 +221,35 @@ export const handleDiagnostics = async (req, res) => {
 
 router.get(['/health', '/health-check', '/api/health-check'], handleDiagnostics);
 
-// 5. Verification Health Endpoint - Phase 3.6.8 Production Readiness
-const handleVerificationHealth = (req, res) => {
+// 5. Verification Health Endpoint - Phase 3.6.8 Production Readiness & Phase 4E.3.5 QR Overflow
+export const handleVerificationHealth = async (req, res) => {
   const diagnostics = getVerificationHealthDiagnostics();
+  try {
+    if (mongoose.connection && mongoose.connection.readyState === 1) {
+      const qrStatus = await checkLegacyQrCompatibilityStatus();
+      if (qrStatus && qrStatus.hasUnmigratedOverflow) {
+        diagnostics.overallReadiness = 'NOT_READY';
+        diagnostics.status = 'DOWN';
+        diagnostics.qrCompatibility = {
+          status: 'DOWN',
+          compatibilityState: qrStatus.compatibilityState,
+          unmigratedLeases: qrStatus.unmigratedLeases,
+          fallbackBudget: qrStatus.fallbackBudget,
+          overflowCount: qrStatus.overflowCount,
+          diagnostic: 'Migration required: unmigrated leases exceed real-time fallback budget. Run batch migration.'
+        };
+      } else if (qrStatus) {
+        diagnostics.qrCompatibility = {
+          status: 'UP',
+          compatibilityState: qrStatus.compatibilityState,
+          unmigratedLeases: qrStatus.unmigratedLeases,
+          fallbackBudget: qrStatus.fallbackBudget
+        };
+      }
+    }
+  } catch (e) {
+    logger.debug('[VerificationHealth] QR status check skipped:', e.message);
+  }
   const statusCode = diagnostics.overallReadiness === 'NOT_READY' ? 503 : 200;
   res.status(statusCode).json(diagnostics);
 };

@@ -383,7 +383,9 @@ export const respondToOffer = asyncHandler(async (req, res) => {
     const isManager = String(offer.toUser) === String(userId) ||
         String(property?.manager) === String(userId) ||
         String(property?.owner) === String(userId) ||
-        userRole === 'admin';
+        userRole === 'admin' ||
+        userRole === 'super_admin' ||
+        req.user?.isSuperAdmin === true;
 
     if (!isTenant && !isManager) {
         throw new AppError('Forbidden: You are not authorized to respond to this negotiation', 403);
@@ -778,7 +780,9 @@ export const getOfferById = asyncHandler(async (req, res) => {
     const isManager = String(offer.toUser?._id || offer.toUser) === String(userId) ||
         String(offer.property?.manager) === String(userId) ||
         String(offer.property?.owner) === String(userId) ||
-        userRole === 'admin';
+        userRole === 'admin' ||
+        userRole === 'super_admin' ||
+        req.user?.isSuperAdmin === true;
 
     if (!isTenant && !isManager) {
         throw new AppError('Forbidden: You are not authorized to view this negotiation', 403);
@@ -810,7 +814,9 @@ export const getPropertyOffers = asyncHandler(async (req, res) => {
     const property = await Property.findById(req.params.propertyId);
     if (!property) throw new AppError('Property not found', 404);
 
-    const isAuthorized = req.user.role === 'admin' ||
+    const isSuper = req.user.role === 'super_admin' || req.user.isSuperAdmin === true;
+    const isAuthorized = isSuper ||
+        req.user.role === 'admin' ||
         String(property.manager) === String(userId) ||
         String(property.owner) === String(userId);
 

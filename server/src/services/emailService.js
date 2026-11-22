@@ -1,5 +1,6 @@
 import logger from '../utils/logger.js';
 import { sendEmailMessage } from './emailProvider.js';
+import config from '../config/config.js';
 
 /**
  * The Email Service handles all outgoing communications,

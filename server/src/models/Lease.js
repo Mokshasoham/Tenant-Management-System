@@ -106,6 +106,26 @@ const leaseSchema = new mongoose.Schema(
     maintenanceUnlockedAt: Date,
     maintenanceUnlockPaymentId: String,
     maintenanceUnlockOrderId: String,
+    propertyVerificationId: {
+      type: String,
+      index: true,
+    },
+    propertyQrToken: {
+      type: String,
+      index: true,
+    },
+    propertyQrTokenAliases: [
+      {
+        type: String,
+        index: true,
+      },
+    ],
+    propertyVerificationIdAliases: [
+      {
+        type: String,
+        index: true,
+      },
+    ],
     renewedFrom: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Lease',
@@ -205,6 +225,15 @@ leaseSchema.pre('validate', async function (next) {
 leaseSchema.index({ property: 1 });
 leaseSchema.index({ tenant: 1 });
 leaseSchema.index({ status: 1 });
+
+// Phase 4C.6: Compound index for manager property lease aggregation and status queries
+leaseSchema.index({ property: 1, status: 1 });
+
+// Phase 4C.6: Compound index for tenant active lease selection & dashboard hydration (ESR: Equality tenant/status -> Sort createdAt)
+leaseSchema.index({ tenant: 1, status: 1, createdAt: -1 });
+
+// Phase 4E.3.5: Compound index for bounded legacy QR fallback lookup and status filtering
+leaseSchema.index({ propertyQrToken: 1, status: 1 });
 
 /**
  * Post-delete hook: clean up all lease document files from FileMetadata and storage.

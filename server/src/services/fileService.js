@@ -12,6 +12,7 @@ import logger from '../utils/logger.js';
 import config from '../config/config.js';
 import storageConfig from '../platform/config/storage.js';
 import { resolveSafeStoragePath, isPathWithinRoot } from '../platform/storage/storageProvider.js';
+import { isManagerPropertyOwner } from '../utils/managerHelper.js';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -229,7 +230,7 @@ export const uploadFileBuffer = async (
     }
   } else {
     // 4. Local Disk storage (when S3 is not configured)
-    if (!storageConfig.allowLocalStorage) {
+    if (!storageConfig.allowLocalStorage || storageConfig.isProduction) {
       logger.error('[FileService] S3 storage backend is required in production environment but not configured.');
       throw new AppError('File storage backend is not configured for production environment.', 500);
     }
@@ -330,7 +331,7 @@ export const verifyLocalOneTimeToken = (token, fileId) => {
  */
 export const verifyFileAccessPermission = async (user, fileRecord) => {
   if (!user) return false;
-  if (user.role === 'admin') return true;
+  if (user.role === 'admin' || user.role === 'super_admin' || user.isSuperAdmin === true) return true;
 
   const currentUserId = user.userId || user._id;
   const { category, uploader, relatedEntity } = fileRecord;
@@ -348,9 +349,13 @@ export const verifyFileAccessPermission = async (user, fileRecord) => {
   const User = mongoose.model('User');
   const Tenant = mongoose.model('Tenant');
 
-  // Load User record to get email and role
-  const currentUserRecord = await User.findById(currentUserId).select('email role');
+  // Load User record to get email, role and admin status
+  const currentUserRecord = await User.findById(currentUserId).select('email role isSuperAdmin');
   if (!currentUserRecord) return false;
+
+  if (currentUserRecord.role === 'admin' || currentUserRecord.role === 'super_admin' || currentUserRecord.isSuperAdmin === true) {
+    return true;
+  }
 
   // Resolve all corresponding Tenant profiles for this user email
   const tenants = await Tenant.find({ email: currentUserRecord.email });
@@ -491,6 +496,108 @@ export const verifyFileAccessPermission = async (user, fileRecord) => {
       if (booking.manager?.toString() === currentUserId.toString()) return true;
     }
 
+    return false;
+  }
+
+  if (category === 'maintenance') {
+    const Maintenance = mongoose.model('Maintenance');
+    let ticket = null;
+
+    if (relatedEntity && mongoose.Types.ObjectId.isValid(relatedEntity)) {
+      ticket = await Maintenance.findById(relatedEntity);
+    }
+
+    if (!ticket) {
+      const fileUrl = fileRecord.url;
+      const fileName = fileRecord.filename;
+      ticket = await Maintenance.findOne({
+        $or: [
+          { 'attachments.url': fileUrl },
+          { 'attachments.filename': fileName },
+          { 'beforePhotos.url': fileUrl },
+          { 'duringPhotos.url': fileUrl },
+          { 'afterPhotos.url': fileUrl },
+          { 'voiceNotes.url': fileUrl },
+          { images: fileUrl }
+        ]
+      });
+    }
+
+    if (!ticket && fileRecord.filename) {
+      const match = fileRecord.filename.match(/^(?:maint|before|during|after|voicenote)_([a-f0-9]{24})_/i);
+      if (match && match[1] && mongoose.Types.ObjectId.isValid(match[1])) {
+        ticket = await Maintenance.findById(match[1]);
+      }
+    }
+
+    if (!ticket) return false;
+
+    // 1. Requester Tenant Check
+    const requesterId = (ticket.requestedBy?._id || ticket.requestedBy)?.toString();
+    const ticketTenantId = (ticket.tenant?._id || ticket.tenant)?.toString();
+    if (requesterId === currentUserId?.toString()) return true;
+    if (ticketTenantId && tenantIds.includes(ticketTenantId)) return true;
+
+    // 2. Assigned Technician Check
+    const assignedTechId = (ticket.assignedTo?._id || ticket.assignedTo || ticket.technicianId?._id || ticket.technicianId)?.toString();
+    if (assignedTechId && assignedTechId === currentUserId?.toString()) return true;
+
+    // 3. Property Manager Check
+    if (currentUserRecord.role === 'manager') {
+      const Property = mongoose.model('Property');
+      const property = await Property.findById(ticket.property);
+      if (property && (property.manager?.toString() === currentUserId.toString() || property.owner?.toString() === currentUserId.toString())) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  if (category === 'inspections' || (relatedEntity && fileRecord.relatedModel === 'PropertyInspection')) {
+    const PropertyInspection = mongoose.model('PropertyInspection');
+    let inspection = null;
+    if (relatedEntity && mongoose.Types.ObjectId.isValid(relatedEntity)) {
+      inspection = await PropertyInspection.findById(relatedEntity).populate('lease property');
+    }
+    if (!inspection && fileRecord.url) {
+      inspection = await PropertyInspection.findOne({
+        $or: [
+          { beforePhotos: fileRecord.url },
+          { damagePhotos: fileRecord.url },
+          { afterRepairPhotos: fileRecord.url }
+        ]
+      }).populate('lease property');
+    }
+    if (inspection) {
+      if (currentUserRecord.role === 'manager') {
+        const propId = inspection.property?._id || inspection.property;
+        const isOwner = await isManagerPropertyOwner(propId, currentUserId);
+        if (isOwner) return true;
+      }
+      const leaseTenantId = (inspection.lease?.tenant?._id || inspection.lease?.tenant)?.toString();
+      if (leaseTenantId && tenantIds.includes(leaseTenantId)) return true;
+    }
+    return false;
+  }
+
+  if (category === 'feedback' || (relatedEntity && (fileRecord.relatedModel === 'ExitFeedback' || fileRecord.relatedModel === 'Feedback'))) {
+    const ExitFeedback = mongoose.model('ExitFeedback');
+    const Feedback = mongoose.model('Feedback');
+    let fb = null;
+    if (relatedEntity && mongoose.Types.ObjectId.isValid(relatedEntity)) {
+      fb = await ExitFeedback.findById(relatedEntity).populate('lease property') ||
+           await Feedback.findById(relatedEntity).populate('lease property');
+    }
+    if (fb) {
+      if (currentUserRecord.role === 'manager') {
+        const propId = fb.property?._id || fb.property;
+        const isOwner = await isManagerPropertyOwner(propId, currentUserId);
+        if (isOwner) return true;
+      }
+      const tenantId = (fb.tenant?._id || fb.tenant)?.toString();
+      if (tenantId && (tenantIds.includes(tenantId) || tenantId === currentUserId.toString())) return true;
+    }
     return false;
   }
 

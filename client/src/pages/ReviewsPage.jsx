@@ -31,6 +31,7 @@ const ReviewsPage = () => {
     const user = useAuthStore((state) => state.user);
 
     const [reviews, setReviews] = useState([]);
+    const [totalReviews, setTotalReviews] = useState(0);
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
     const [replyingId, setReplyingId] = useState(null);
@@ -49,8 +50,10 @@ const ReviewsPage = () => {
     const fetchReviews = useCallback(async () => {
         try {
             setLoading(true);
-            const res = await apiClient.get(`/reviews/property/${propertyId}`);
-            setReviews(res.data?.data || res.data || []);
+            const res = await apiClient.get(`/reviews/property/${propertyId}?limit=100`);
+            const list = res.data?.data || res.data || [];
+            setReviews(list);
+            setTotalReviews(res.pagination?.total ?? (res.data?.pagination?.total ?? list.length));
         } catch (e) {
             console.error('Fetch reviews error:', e);
         } finally {
@@ -124,7 +127,7 @@ const ReviewsPage = () => {
                             <div className="flex items-center gap-2">
                                 <StarRating value={Math.round(averageRating)} readonly size={4} />
                                 <span className="font-bold" style={{ color: 'var(--text-primary)' }}>{averageRating}</span>
-                                <span style={{ color: 'var(--text-secondary)' }}>({reviews.length} reviews)</span>
+                                <span style={{ color: 'var(--text-secondary)' }}>({totalReviews || reviews.length} reviews)</span>
                             </div>
                         )}
                     </div>

@@ -575,9 +575,11 @@ export const getPayoutSummary = asyncHandler(async (req, res) => {
 export const getAllPayoutRequests = asyncHandler(async (req, res) => {
   const managerId = req.user.userId;
   const role = req.user.role;
+  const isSuper = role === 'super_admin' || req.user.isSuperAdmin === true;
+  const isAdmin = isSuper || role === 'admin';
 
   let filter = {};
-  if (role === 'admin') {
+  if (isAdmin) {
     if (req.query.status) filter.status = req.query.status;
   } else {
     filter = { $or: [{ owner: managerId }, { manager: managerId }] };
@@ -604,6 +606,8 @@ export const getPayoutById = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const managerId = req.user.userId;
   const role = req.user.role;
+  const isSuper = role === 'super_admin' || req.user.isSuperAdmin === true;
+  const isAdmin = isSuper || role === 'admin';
 
   const payout = await PayoutRequest.findById(id)
     .populate('owner', 'firstName lastName email')
@@ -612,7 +616,7 @@ export const getPayoutById = asyncHandler(async (req, res) => {
   if (!payout) throw new AppError('Payout request not found', 404);
 
   // Authorization check: only the manager or admin can view
-  if (role !== 'admin' && payout.owner?._id?.toString() !== managerId && payout.manager?._id?.toString() !== managerId) {
+  if (!isAdmin && payout.owner?._id?.toString() !== managerId && payout.manager?._id?.toString() !== managerId) {
     throw new AppError('Not authorized to view this payout', 403);
   }
 

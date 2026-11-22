@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import mongoose from 'mongoose';
+import Maintenance from '../models/Maintenance.js';
 import maintenanceService from '../services/maintenanceService.js';
 import maintenanceRepository from '../repositories/maintenanceRepository.js';
 import * as maintenanceTicketService from '../services/maintenanceTicketService.js';
@@ -30,9 +32,65 @@ function getRequestMeta(req) {
 }
 
 import { getAuthenticatedUserId, getManagerPropertyIds } from '../utils/managerHelper.js';
+import { normalizePagination, escapeRegex } from '../utils/paginationHelper.js';
+
+export const verifyMaintenanceTicketAccess = async (req, ticket) => {
+    if (!ticket) throw new AppError('Maintenance request not found', 404);
+
+    const reqUser = req.user;
+    const isSuperAdmin = reqUser?.isSuperAdmin === true || reqUser?.role === 'super_admin';
+    const isAdmin = isSuperAdmin || reqUser?.role === 'admin';
+
+    if (isAdmin) {
+        return true;
+    }
+
+    const userId = (getAuthenticatedUserId(req) || reqUser?._id || reqUser?.id)?.toString();
+
+    if (reqUser?.role === 'manager') {
+        const propIds = await getManagerPropertyIds(userId);
+        const ticketPropId = (ticket.property?._id || ticket.property)?.toString();
+        if (!ticketPropId || !propIds.map(String).includes(ticketPropId)) {
+            throw new AppError('Forbidden: Access denied to this maintenance request', 403);
+        }
+        return true;
+    }
+
+    if (reqUser?.role === 'technician') {
+        const assignedTechId = (ticket.assignedTo?._id || ticket.assignedTo || ticket.technicianId?._id || ticket.technicianId)?.toString();
+        if (!assignedTechId || assignedTechId !== userId) {
+            throw new AppError('Forbidden: You are not assigned to this maintenance ticket', 403);
+        }
+        return true;
+    }
+
+    if (reqUser?.role === 'tenant') {
+        const requesterId = (ticket.requestedBy?._id || ticket.requestedBy)?.toString();
+        const tenantDocId = (ticket.tenant?._id || ticket.tenant)?.toString();
+
+        let isAuthorizedTenant = Boolean(requesterId && requesterId === userId);
+
+        if (!isAuthorizedTenant) {
+            const user = await User.findById(userId).select('email');
+            const tenants = await Tenant.find({ email: user?.email || reqUser?.email });
+            const tenantIds = tenants.map(t => t._id.toString());
+            if (tenantDocId && tenantIds.includes(tenantDocId)) {
+                isAuthorizedTenant = true;
+            }
+        }
+
+        if (!isAuthorizedTenant) {
+            throw new AppError('Forbidden: Access denied to this maintenance request', 403);
+        }
+        return true;
+    }
+
+    throw new AppError('Forbidden: Access denied to this maintenance request', 403);
+};
 
 export const getAllRequests = asyncHandler(async (req, res) => {
-    const { page = 1, limit = 20, status, priority, category, emergencyOnly, slaBreached, search } = req.query;
+    const { status, priority, category, emergencyOnly, slaBreached, search } = req.query;
+    const { page, limit, skip } = normalizePagination(req.query, { defaultLimit: 20, maxLimit: 100 });
     const user = req.user;
     const filter = {};
 
@@ -48,7 +106,7 @@ export const getAllRequests = asyncHandler(async (req, res) => {
             return res.status(200).json({
                 success: true,
                 data: [],
-                pagination: { page: parseInt(page), limit: parseInt(limit), total: 0, pages: 0 },
+                pagination: { page, limit, total: 0, pages: 0 },
             });
         }
         if (filter.property) {
@@ -56,7 +114,7 @@ export const getAllRequests = asyncHandler(async (req, res) => {
                 return res.status(200).json({
                     success: true,
                     data: [],
-                    pagination: { page: parseInt(page), limit: parseInt(limit), total: 0, pages: 0 },
+                    pagination: { page, limit, total: 0, pages: 0 },
                 });
             }
         } else {
@@ -84,16 +142,16 @@ export const getAllRequests = asyncHandler(async (req, res) => {
     }
 
     if (search) {
+      const safeSearch = escapeRegex(search.trim());
       filter.$or = [
-        { title: { $regex: search, $options: 'i' } },
-        { description: { $regex: search, $options: 'i' } },
-        { unit: { $regex: search, $options: 'i' } }
+        { title: { $regex: safeSearch, $options: 'i' } },
+        { description: { $regex: safeSearch, $options: 'i' } },
+        { unit: { $regex: safeSearch, $options: 'i' } }
       ];
     }
 
-    const skip = (page - 1) * limit;
     const [requests, total] = await Promise.all([
-        maintenanceRepository.findWithFilters(filter, skip, parseInt(limit)),
+        maintenanceRepository.findWithFilters(filter, skip, limit),
         maintenanceRepository.countWithFilters(filter),
     ]);
 
@@ -106,7 +164,7 @@ export const getAllRequests = asyncHandler(async (req, res) => {
     res.status(200).json({
         success: true,
         data: requests,
-        pagination: { page: parseInt(page), limit: parseInt(limit), total, pages: Math.ceil(total / limit) },
+        pagination: { page, limit, total, pages: Math.ceil(total / limit) },
     });
 });
 
@@ -114,13 +172,7 @@ export const getRequestById = asyncHandler(async (req, res) => {
     const request = await maintenanceRepository.findById(req.params.id);
     if (!request) throw new AppError('Maintenance request not found', 404);
 
-    if (req.user?.role === 'manager') {
-        const propIds = await getManagerPropertyIds(getAuthenticatedUserId(req));
-        const reqPropId = request.property?._id ? request.property._id.toString() : request.property?.toString();
-        if (reqPropId && !propIds.map(String).includes(reqPropId)) {
-            throw new AppError('Forbidden: Access denied to this maintenance request', 403);
-        }
-    }
+    await verifyMaintenanceTicketAccess(req, request);
 
     res.status(200).json({ success: true, data: request });
 });
@@ -131,8 +183,31 @@ export const createRequest = asyncHandler(async (req, res) => {
     res.status(201).json({ success: true, message: 'Maintenance request submitted', data: request });
 });
 
+/**
+ * Pre-upload ticket authorization middleware (Phase 4E.5 - Multer stream protection).
+ * Enforces ticket access checks before Multer buffers or stores upload streams.
+ */
+export const authorizeTicketUploadAccess = asyncHandler(async (req, res, next) => {
+    const { id } = req.params;
+    if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+        throw new AppError('Invalid maintenance ticket ID format', 400);
+    }
+    const Maintenance = (await import('../models/Maintenance.js')).default;
+    const ticket = await Maintenance.findById(id);
+    if (!ticket) {
+        throw new AppError('Maintenance request not found', 404);
+    }
+    await verifyMaintenanceTicketAccess(req, ticket);
+    req.ticket = ticket;
+    next();
+});
+
 export const uploadAttachments = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const request = req.ticket || (await maintenanceRepository.findById(id));
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const files = req.files || (req.file ? [req.file] : []);
     const updated = await maintenanceService.uploadAttachments(id, files);
     res.status(200).json({ success: true, message: 'Attachments uploaded successfully', data: updated });
@@ -140,6 +215,10 @@ export const uploadAttachments = asyncHandler(async (req, res) => {
 
 export const deleteAttachment = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const { attachmentUrl } = req.body;
     if (!attachmentUrl) throw new AppError('attachmentUrl is required', 400);
 
@@ -152,12 +231,26 @@ export const updateStatus = asyncHandler(async (req, res) => {
     const { status, note } = req.body;
     if (!status) throw new AppError('Status is required', 400);
 
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
+    if (req.user?.role === 'tenant') {
+        if (status !== 'cancelled' && status !== 'resolved') {
+            throw new AppError('Forbidden: Tenants can only cancel their own maintenance requests', 403);
+        }
+    }
+
     const updated = await maintenanceService.updateStatus(id, status, req.user, note);
     res.status(200).json({ success: true, message: 'Status updated', data: updated });
 });
 
 export const updateRequest = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const existing = await maintenanceRepository.findById(id);
+    if (!existing) throw new AppError('Request not found', 404);
+    await verifyMaintenanceTicketAccess(req, existing);
+
     const updateData = { ...req.body };
 
     if (updateData.status === 'resolved' || updateData.status === 'completed') {
@@ -173,18 +266,23 @@ export const updateRequest = asyncHandler(async (req, res) => {
 
 export const addNote = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const { text, attachmentUrl } = req.body;
 
     if (!text?.trim()) throw new AppError('Comment text is required', 400);
 
-    const request = await maintenanceService.addComment(id, text, req.user, attachmentUrl);
-    res.status(201).json({ success: true, message: 'Comment added', data: request });
+    const updated = await maintenanceService.addComment(id, text, req.user, attachmentUrl);
+    res.status(201).json({ success: true, message: 'Comment added', data: updated });
 });
 
 export const getTimeline = asyncHandler(async (req, res) => {
     const { id } = req.params;
     const request = await maintenanceRepository.findById(id);
     if (!request) throw new AppError('Request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
 
     res.status(200).json({
         success: true,
@@ -196,6 +294,7 @@ export const getComments = asyncHandler(async (req, res) => {
     const { id } = req.params;
     const request = await maintenanceRepository.findById(id);
     if (!request) throw new AppError('Request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
 
     res.status(200).json({
         success: true,
@@ -205,6 +304,10 @@ export const getComments = asyncHandler(async (req, res) => {
 
 export const addRating = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const { score, rating, feedback, comment, tags, wouldRecommend } = req.body;
 
     const finalScore = Number(rating || score);
@@ -226,6 +329,10 @@ export const addRating = asyncHandler(async (req, res) => {
 });
 
 export const deleteRequest = asyncHandler(async (req, res) => {
+    const existing = await maintenanceRepository.findById(req.params.id);
+    if (!existing) throw new AppError('Request not found', 404);
+    await verifyMaintenanceTicketAccess(req, existing);
+
     const request = await maintenanceRepository.delete(req.params.id);
     if (!request) throw new AppError('Request not found', 404);
     res.status(200).json({ success: true, message: 'Request deleted' });
@@ -233,7 +340,16 @@ export const deleteRequest = asyncHandler(async (req, res) => {
 
 export const getStats = asyncHandler(async (req, res) => {
     const userId = req.user.userId || req.user._id || req.user.id;
-    const filter = req.user.role === 'tenant' ? { requestedBy: userId } : {};
+    let filter = {};
+
+    if (req.user.role === 'tenant') {
+        filter.requestedBy = userId;
+    } else if (req.user.role === 'technician') {
+        filter.assignedTo = userId;
+    } else if (req.user.role === 'manager') {
+        const propIds = await getManagerPropertyIds(userId);
+        filter.property = { $in: propIds };
+    }
 
     const [open, in_progress, resolved, total, emergency] = await Promise.all([
         maintenanceRepository.countWithFilters({ ...filter, status: { $in: ['open', 'submitted', 'manager_review'] } }),
@@ -263,20 +379,28 @@ export const getStats = asyncHandler(async (req, res) => {
 
 export const addInternalNote = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const { text, attachmentUrl } = req.body;
     if (!text?.trim()) throw new AppError('Internal note text is required', 400);
 
-    const request = await maintenanceService.addInternalNote(id, text, req.user, attachmentUrl);
-    res.status(201).json({ success: true, message: 'Internal note added', data: request });
+    const updated = await maintenanceService.addInternalNote(id, text, req.user, attachmentUrl);
+    res.status(201).json({ success: true, message: 'Internal note added', data: updated });
 });
 
 export const escalateTicket = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const { reason } = req.body;
     if (!reason?.trim()) throw new AppError('Escalation reason is required', 400);
 
-    const request = await maintenanceService.escalateTicket(id, reason, req.user);
-    res.status(200).json({ success: true, message: 'Ticket escalated to emergency', data: request });
+    const updated = await maintenanceService.escalateTicket(id, reason, req.user);
+    res.status(200).json({ success: true, message: 'Ticket escalated to emergency', data: updated });
 });
 
 export const mergeTicket = asyncHandler(async (req, res) => {
@@ -284,22 +408,34 @@ export const mergeTicket = asyncHandler(async (req, res) => {
     const { targetId } = req.body;
     if (!targetId) throw new AppError('Target ticket ID is required', 400);
 
-    const request = await maintenanceService.mergeTicket(id, targetId, req.user);
-    res.status(200).json({ success: true, message: 'Ticket merged successfully', data: request });
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
+    const target = await maintenanceRepository.findById(targetId);
+    if (!target) throw new AppError('Target maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, target);
+
+    const updated = await maintenanceService.mergeTicket(id, targetId, req.user);
+    res.status(200).json({ success: true, message: 'Ticket merged successfully', data: updated });
 });
 
 export const updateCosts = asyncHandler(async (req, res) => {
     const { id } = req.params;
-    const costData = req.body;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
 
-    const request = await maintenanceService.updateCostTracking(id, costData, req.user);
-    res.status(200).json({ success: true, message: 'Cost tracking updated', data: request });
+    const costData = req.body;
+    const updated = await maintenanceService.updateCostTracking(id, costData, req.user);
+    res.status(200).json({ success: true, message: 'Cost tracking updated', data: updated });
 });
 
 export const getAuditTrail = asyncHandler(async (req, res) => {
     const { id } = req.params;
     const request = await maintenanceRepository.findById(id);
     if (!request) throw new AppError('Request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
 
     res.status(200).json({
         success: true,
@@ -311,6 +447,7 @@ export const getRelatedTickets = asyncHandler(async (req, res) => {
     const { id } = req.params;
     const request = await maintenanceRepository.findById(id);
     if (!request) throw new AppError('Request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
 
     const filter = {
         _id: { $ne: id },
@@ -330,10 +467,13 @@ export const getRelatedTickets = asyncHandler(async (req, res) => {
 
 export const updateChecklist = asyncHandler(async (req, res) => {
     const { id } = req.params;
-    const checklistData = req.body;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Ticket not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
 
-    const request = await maintenanceService.updateChecklist(id, checklistData, req.user);
-    res.status(200).json({ success: true, message: 'Completion checklist updated', data: request });
+    const checklistData = req.body;
+    const updated = await maintenanceService.updateChecklist(id, checklistData, req.user);
+    res.status(200).json({ success: true, message: 'Completion checklist updated', data: updated });
 });
 
 export const getManagerDashboard = asyncHandler(async (req, res) => {
@@ -359,8 +499,9 @@ export const uploadPhasePhotos = asyncHandler(async (req, res) => {
     const Maintenance = (await import('../models/Maintenance.js')).default;
     const storageProvider = (await import('../platform/storage/storageProvider.js')).default;
 
-    const ticket = await Maintenance.findById(id);
+    const ticket = req.ticket || (await Maintenance.findById(id));
     if (!ticket) throw new AppError('Maintenance ticket not found', 404);
+    await verifyMaintenanceTicketAccess(req, ticket);
 
     if (phase === 'after') {
         const hasBefore = (ticket.beforePhotos && ticket.beforePhotos.length > 0) || (ticket.attachments && ticket.attachments.length > 0);
@@ -419,8 +560,9 @@ export const deletePhasePhoto = asyncHandler(async (req, res) => {
     if (!photoUrl) throw new AppError('Photo URL is required for deletion', 400);
 
     const Maintenance = (await import('../models/Maintenance.js')).default;
-    const ticket = await Maintenance.findById(id);
+    const ticket = req.ticket || (await Maintenance.findById(id));
     if (!ticket) throw new AppError('Maintenance ticket not found', 404);
+    await verifyMaintenanceTicketAccess(req, ticket);
 
     const fieldName = `${phase}Photos`;
     if (Array.isArray(ticket[fieldName])) {
@@ -451,8 +593,9 @@ export const overrideCheckInGps = asyncHandler(async (req, res) => {
     const managerId = req.user.userId || req.user._id || req.user.id;
     const Maintenance = (await import('../models/Maintenance.js')).default;
 
-    const ticket = await Maintenance.findById(id);
+    const ticket = req.ticket || (await Maintenance.findById(id));
     if (!ticket) throw new AppError('Ticket not found', 404);
+    await verifyMaintenanceTicketAccess(req, ticket);
 
     if (!ticket.checkIn) {
         ticket.checkIn = { time: new Date() };
@@ -488,8 +631,9 @@ export const saveSignature = asyncHandler(async (req, res) => {
     const ipAddress = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
 
     const Maintenance = (await import('../models/Maintenance.js')).default;
-    const ticket = await Maintenance.findById(id);
+    const ticket = req.ticket || (await Maintenance.findById(id));
     if (!ticket) throw new AppError('Ticket not found', 404);
+    await verifyMaintenanceTicketAccess(req, ticket);
 
     if (!ticket.signature) ticket.signature = {};
 
@@ -547,8 +691,9 @@ export const uploadVoiceNote = asyncHandler(async (req, res) => {
     const Maintenance = (await import('../models/Maintenance.js')).default;
     const storageProvider = (await import('../platform/storage/storageProvider.js')).default;
 
-    const ticket = await Maintenance.findById(id);
+    const ticket = req.ticket || (await Maintenance.findById(id));
     if (!ticket) throw new AppError('Ticket not found', 404);
+    await verifyMaintenanceTicketAccess(req, ticket);
 
     const file = req.file || (req.files && req.files[0]);
     if (!file) throw new AppError('No audio file uploaded', 400);
@@ -589,8 +734,9 @@ export const assignTechnician = asyncHandler(async (req, res) => {
     const Maintenance = (await import('../models/Maintenance.js')).default;
     const User = (await import('../models/User.js')).default;
 
-    const ticket = await Maintenance.findById(id);
+    const ticket = req.ticket || (await Maintenance.findById(id));
     if (!ticket) throw new AppError('Ticket not found', 404);
+    await verifyMaintenanceTicketAccess(req, ticket);
 
     if (technicianId) {
         const tech = await User.findById(technicianId);
@@ -739,6 +885,19 @@ export const verifyTicketByCode = asyncHandler(async (req, res) => {
  */
 export const submitCompletion = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    let request;
+    if (mongoose.Types.ObjectId.isValid(id)) {
+        request = await maintenanceRepository.findById(id);
+    } else {
+        request = await Maintenance.findOne({ $or: [{ ticketCode: id }, { ticketNumber: id }] });
+    }
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
+    if (req.user?.role === 'tenant') {
+        throw new AppError('Tenants are not authorized to submit technician completion', 403);
+    }
+
     const ticket = await maintenanceTicketService.submitTechnicianCompletion(id, req.body, req.user);
     res.status(200).json({
         success: true,
@@ -753,6 +912,15 @@ export const submitCompletion = asyncHandler(async (req, res) => {
  */
 export const resolveTicket = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    let request;
+    if (mongoose.Types.ObjectId.isValid(id)) {
+        request = await maintenanceRepository.findById(id);
+    } else {
+        request = await Maintenance.findOne({ $or: [{ ticketCode: id }, { ticketNumber: id }, { qrToken: id }] });
+    }
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const ticket = await maintenanceTicketService.resolveMaintenanceTicket(id, req.body, req.user);
     res.status(200).json({
         success: true,
@@ -767,6 +935,10 @@ export const resolveTicket = asyncHandler(async (req, res) => {
  */
 export const getTicketQr = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const verification = await maintenanceTicketService.verifyTicketByCode(id, req.user);
     res.status(200).json({
         success: true,
@@ -860,7 +1032,9 @@ export const createUnlockRazorpayOrder = asyncHandler(async (req, res) => {
     const lease = await Lease.findById(leaseId).populate('property');
     if (!lease) throw new AppError('Lease not found', 404);
 
-    if (!tenantIds.includes(lease.tenant.toString()) && req.user.role !== 'admin') {
+    const isSuperAdmin = req.user?.isSuperAdmin === true || req.user?.role === 'super_admin';
+    const isAdmin = isSuperAdmin || req.user?.role === 'admin';
+    if (!tenantIds.includes(lease.tenant.toString()) && !isAdmin) {
         throw new AppError('You are not authorized to unlock maintenance for this lease', 403);
     }
 
@@ -951,7 +1125,9 @@ export const verifyUnlockRazorpayPayment = asyncHandler(async (req, res) => {
     const lease = await Lease.findById(leaseId).populate('property');
     if (!lease) throw new AppError('Lease not found', 404);
 
-    if (!tenantIds.includes(lease.tenant.toString()) && req.user.role !== 'admin') {
+    const isSuperAdmin = req.user?.isSuperAdmin === true || req.user?.role === 'super_admin';
+    const isAdmin = isSuperAdmin || req.user?.role === 'admin';
+    if (!tenantIds.includes(lease.tenant.toString()) && !isAdmin) {
         throw new AppError('You are not authorized to unlock maintenance for this lease', 403);
     }
 

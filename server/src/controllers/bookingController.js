@@ -71,6 +71,7 @@ const Notification = {
 };
 import Bill from '../models/Bill.js';
 import { AppError, asyncHandler } from '../utils/errorHandling.js';
+import { normalizePagination } from '../utils/paginationHelper.js';
 import logger from '../utils/logger.js';
 import crypto from 'crypto';
 import Razorpay from 'razorpay';
@@ -678,7 +679,8 @@ export const verifyRazorpayPayment = asyncHandler(async (req, res) => {
     const isManager = bookingRecord.manager?.toString() === userId.toString() ||
         bookingRecord.property?.manager?.toString() === userId.toString() ||
         bookingRecord.property?.owner?.toString() === userId.toString();
-    const isAdmin = req.user?.role === 'admin';
+    const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+    const isAdmin = isSuper || req.user?.role === 'admin';
 
     if (!isOwner && !isManager && !isAdmin) {
         throw new AppError('Forbidden: You are not authorized to verify payment for this booking', 403);
@@ -1083,7 +1085,8 @@ export const cancelBooking = asyncHandler(async (req, res) => {
 
     const isTenant = booking.user.toString() === req.user.userId;
     const isManager = booking.manager.toString() === req.user.userId;
-    const isAdmin = req.user.role === 'admin';
+    const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+    const isAdmin = isSuper || req.user?.role === 'admin';
 
     if (!isTenant && !isManager && !isAdmin) {
         throw new AppError('Not authorized to cancel this booking.', 403);
@@ -1430,30 +1433,89 @@ export const requestBooking = asyncHandler(async (req, res) => {
 
 // GET /api/bookings/my
 export const getMyBookings = asyncHandler(async (req, res) => {
-    const bookings = await Booking.find({ user: req.user.userId })
-        .populate('property', 'name address images city rating rentAmount depositAmount price')
-        .populate('offer', 'dealNumber agreedRent maintenanceIncluded maintenanceAmount')
-        .sort({ createdAt: -1 });
-    res.status(200).json({ success: true, data: bookings });
+    const { page, limit, skip } = normalizePagination(req.query, { defaultLimit: 20, maxLimit: 100 });
+    const filter = { user: req.user.userId };
+    if (req.query.propertyId || req.query.property) {
+        filter.property = req.query.propertyId || req.query.property;
+    }
+    if (req.query.status) {
+        filter.status = req.query.status;
+    }
+    const [bookings, total] = await Promise.all([
+        Booking.find(filter)
+            .populate('property', 'name address images city rating rentAmount depositAmount price')
+            .populate('offer', 'dealNumber agreedRent maintenanceIncluded maintenanceAmount')
+            .sort({ createdAt: -1 })
+            .skip(skip)
+            .limit(limit),
+        Booking.countDocuments(filter)
+    ]);
+    res.status(200).json({
+        success: true,
+        data: bookings,
+        pagination: { page, limit, total, pages: Math.ceil(total / limit) }
+    });
 });
 
 import { getManagerPropertyIds } from '../utils/managerHelper.js';
 
 // GET /api/bookings/manager
 export const getManagerBookings = asyncHandler(async (req, res) => {
+    const { page, limit, skip } = normalizePagination(req.query, { defaultLimit: 20, maxLimit: 100 });
     const userId = req.user.userId || req.user._id || req.user.id;
     const propIds = await getManagerPropertyIds(userId);
-    const bookings = await Booking.find({
+    const baseFilter = {
         $or: [
             { manager: userId },
             { property: { $in: propIds } }
         ]
-    })
-        .populate('property', 'name address city rentAmount depositAmount price')
-        .populate('user', 'firstName lastName email avatar phone')
-        .populate('offer', 'dealNumber agreedRent maintenanceIncluded maintenanceAmount')
-        .sort({ createdAt: -1 });
-    res.status(200).json({ success: true, data: bookings });
+    };
+    const filter = { ...baseFilter };
+    if (req.query.status) {
+        filter.status = req.query.status;
+    }
+    if (req.query.propertyId || req.query.property) {
+        filter.property = req.query.propertyId || req.query.property;
+    }
+    const [
+        bookings,
+        total,
+        pendingCount,
+        approvedCount,
+        paidCount,
+        completedCount,
+        rejectedCount,
+        cancelledCount
+    ] = await Promise.all([
+        Booking.find(filter)
+            .populate('property', 'name address city rentAmount depositAmount price')
+            .populate('user', 'firstName lastName email avatar phone')
+            .populate('offer', 'dealNumber agreedRent maintenanceIncluded maintenanceAmount')
+            .sort({ createdAt: -1 })
+            .skip(skip)
+            .limit(limit),
+        Booking.countDocuments(filter),
+        Booking.countDocuments({ ...baseFilter, status: 'pending' }),
+        Booking.countDocuments({ ...baseFilter, status: 'approved', paymentStatus: { $in: ['pending', 'failed'] } }),
+        Booking.countDocuments({ ...baseFilter, status: 'approved', paymentStatus: 'paid' }),
+        Booking.countDocuments({ ...baseFilter, status: { $in: ['completed', 'active'] } }),
+        Booking.countDocuments({ ...baseFilter, status: 'rejected' }),
+        Booking.countDocuments({ ...baseFilter, status: 'cancelled' })
+    ]);
+    res.status(200).json({
+        success: true,
+        data: bookings,
+        pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+        counts: {
+            total,
+            pending: pendingCount,
+            approved: approvedCount,
+            paid: paidCount,
+            completed: completedCount,
+            rejected: rejectedCount,
+            cancelled: cancelledCount
+        }
+    });
 });
 
 // PUT /api/bookings/:id/status (legacy)
@@ -1968,7 +2030,8 @@ export const getBookingReceipt = asyncHandler(async (req, res) => {
     const bookingUserId = booking.user?._id ? booking.user._id.toString() : booking.user.toString();
     const isTenant = bookingUserId === req.user.userId;
     const isManager = booking.manager?.toString() === req.user.userId;
-    const isAdmin = req.user.role === 'admin';
+    const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+    const isAdmin = isSuper || req.user?.role === 'admin';
 
     if (!isTenant && !isManager && !isAdmin) {
         throw new AppError('Not authorized to access receipt for this booking', 403);

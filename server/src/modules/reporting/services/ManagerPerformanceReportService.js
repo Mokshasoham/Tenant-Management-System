@@ -13,6 +13,16 @@ export class ManagerPerformanceReportService {
   async generate(filters = {}, userId = null, role = null) {
     const builder = new ReportResponseBuilder('manager_performance');
 
+    if (role === 'tenant' || role === 'technician') {
+      builder
+        .setSummary({ managerCount: 0, managers: [] })
+        .addKPI('total_managers', 'Total Property Managers', 0, '', 'neutral')
+        .addChart('bar', 'Manager Property Workload', [], { x: 'manager', y: 'properties' })
+        .setTable(['Manager Name', 'Email', 'Assigned Properties', 'Open Maintenance Tickets'], [])
+        .setMeta({ filters });
+      return builder.build();
+    }
+
     let managerQuery = { role: 'manager' };
     if (role === 'manager' && userId) {
       managerQuery._id = userId;

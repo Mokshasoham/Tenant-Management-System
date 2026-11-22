@@ -3,6 +3,9 @@ import mongoose from 'mongoose';
 import Payment from '../models/Payment.js';
 import PaymentTransaction from '../models/PaymentTransaction.js';
 import OfflineRecoveryApproval from '../models/OfflineRecoveryApproval.js';
+import Property from '../models/Property.js';
+import Lease from '../models/Lease.js';
+import { isManagerPropertyOwner } from '../utils/managerHelper.js';
 import { calculatePaymentBreakdown } from './platformFeeService.js';
 import { runTransactionWithRetry, TransactionOutcome } from '../utils/transactionRunner.js';
 import { AppError } from '../utils/errorHandling.js';
@@ -51,6 +54,38 @@ export async function proposeOfflineRecovery({
 
   if (payment.status === 'paid') {
     throw new AppError('Payment obligation has already been fully settled', 400);
+  }
+
+  // Manager ownership validation on proposal
+  const proposerRole = proposedByUser?.role;
+  const isProposerSuperAdmin = proposedByUser?.isSuperAdmin === true || proposerRole === 'super_admin';
+  const isProposerAdmin = isProposerSuperAdmin || proposerRole === 'admin';
+  const isProposerManager = proposerRole === 'manager';
+
+  if (!isProposerAdmin && !isProposerManager) {
+    throw new AppError('Forbidden: Only managers and administrators can propose offline recovery', 403);
+  }
+
+  if (isProposerManager && !isProposerAdmin) {
+    const managerId = (proposedByUser?.userId || proposedByUser?._id || proposedByUser?.id || '').toString();
+    let targetPropertyId = payment.property;
+
+    if (!targetPropertyId && payment.lease) {
+      const lQuery = Lease.findById(payment.lease);
+      const leaseDoc = typeof lQuery?.select === 'function' ? await lQuery.select('property') : await lQuery;
+      if (leaseDoc) targetPropertyId = leaseDoc.property;
+    }
+
+    if (!targetPropertyId) {
+      throw new AppError('Forbidden: Payment is not associated with an identifiable property', 403);
+    }
+
+    const isOwnerOrManager = await isManagerPropertyOwner(targetPropertyId, managerId);
+    const isDirectPaymentOwner = Boolean(payment.owner && payment.owner.toString() === managerId);
+
+    if (!isOwnerOrManager && !isDirectPaymentOwner) {
+      throw new AppError('Forbidden: You are not authorized to propose offline recovery for this property', 403);
+    }
   }
 
   // Calculate gross obligation and exact unpaid balance in integer paise
@@ -163,11 +198,21 @@ export async function approveOfflineRecovery({
 export async function executeOfflineRecoverySettlementAtomic({
   approvalId,
   executorUser,
+  expectedPaymentId,
   mongooseInstance = mongoose,
 }) {
+  if (!approvalId || !mongoose.Types.ObjectId.isValid(approvalId)) {
+    throw new AppError('Approval not found', 404);
+  }
+
   const approval = await OfflineRecoveryApproval.findById(approvalId);
   if (!approval) {
     throw new AppError('Approval not found', 404);
+  }
+
+  // If invoked in the context of a specific payment route, verify payment ID match
+  if (expectedPaymentId && approval.payment.toString() !== expectedPaymentId.toString()) {
+    throw new AppError('Approval does not match the specified payment record', 400);
   }
 
   if (approval.status === 'CONSUMED') {
@@ -176,6 +221,53 @@ export async function executeOfflineRecoverySettlementAtomic({
 
   if (approval.status !== 'APPROVED') {
     throw new AppError(`Cannot execute settlement for proposal in status "${approval.status}"`, 400);
+  }
+
+  // Role validation
+  const callerRole = executorUser?.role;
+  const isSuperAdmin = executorUser?.isSuperAdmin === true || callerRole === 'super_admin';
+  const isAdmin = isSuperAdmin || callerRole === 'admin';
+  const isManager = callerRole === 'manager';
+
+  if (!isAdmin && !isManager) {
+    throw new AppError('Forbidden: Only managers and administrators can execute offline settlements', 403);
+  }
+
+  // Manager property ownership validation
+  if (isManager && !isAdmin) {
+    const managerId = (executorUser?.userId || executorUser?._id || executorUser?.id || '').toString();
+
+    let targetPropertyId = approval.property;
+    let paymentDoc = null;
+
+    if (!targetPropertyId) {
+      const pQuery = Payment.findById(approval.payment);
+      paymentDoc = typeof pQuery?.select === 'function' ? await pQuery.select('property lease owner') : await pQuery;
+      if (paymentDoc) {
+        targetPropertyId = paymentDoc.property;
+        if (!targetPropertyId && paymentDoc.lease) {
+          const lQuery = Lease.findById(paymentDoc.lease);
+          const leaseDoc = typeof lQuery?.select === 'function' ? await lQuery.select('property') : await lQuery;
+          if (leaseDoc) targetPropertyId = leaseDoc.property;
+        }
+      }
+    }
+
+    if (!targetPropertyId) {
+      throw new AppError('Forbidden: Offline recovery approval is not associated with an identifiable property', 403);
+    }
+
+    const isOwnerOrManager = await isManagerPropertyOwner(targetPropertyId, managerId);
+
+    if (!paymentDoc) {
+      const pQuery = Payment.findById(approval.payment);
+      paymentDoc = typeof pQuery?.select === 'function' ? await pQuery.select('owner') : await pQuery;
+    }
+    const isDirectPaymentOwner = Boolean(paymentDoc?.owner && paymentDoc.owner.toString() === managerId);
+
+    if (!isOwnerOrManager && !isDirectPaymentOwner) {
+      throw new AppError('Forbidden: You are not authorized to execute offline settlements for this property', 403);
+    }
   }
 
   // Verify cryptographic Four-Eyes signature
@@ -333,10 +425,21 @@ export async function executeOfflineRecoverySettlementAtomic({
 
   if (txnResult.outcome === TransactionOutcome.COMMITTED) {
     logger.info(`[OfflineSettlement] Settlement COMMITTED successfully for Approval ${approvalId}`);
+
+    const settledPayment = finalPayment || txnResult.result?.payment;
+    if (settledPayment && settledPayment.bill) {
+      try {
+        const { syncPaymentToBill } = await import('./billSyncService.js');
+        await syncPaymentToBill(settledPayment._id);
+      } catch (syncErr) {
+        logger.error(`Failed to sync payment ${settledPayment._id} to bill after offline settlement: ${syncErr.message}`);
+      }
+    }
+
     return {
       success: true,
       outcome: TransactionOutcome.COMMITTED,
-      payment: finalPayment || txnResult.result?.payment,
+      payment: settledPayment,
       transaction: finalTransaction || txnResult.result?.transaction,
     };
   }

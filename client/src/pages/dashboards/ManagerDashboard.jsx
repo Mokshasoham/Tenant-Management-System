@@ -461,6 +461,7 @@ export default function ManagerDashboard({ stats, loading, navigate, onRefresh, 
 
     const [view, setView] = useState('overview');
     const [bookings, setBookings] = useState([]);
+    const [bookingCounts, setBookingCounts] = useState(null);
     const [bookingLoading, setBookingLoading] = useState(true);
     const [bookingTab, setBookingTab] = useState('pending');
     const [renewals, setRenewals] = useState([]);
@@ -516,8 +517,10 @@ export default function ManagerDashboard({ stats, loading, navigate, onRefresh, 
 
         const fetchBookings = async () => {
             try {
-                const res = await bookingService.getManagerBookings();
+                const res = await bookingService.getManagerBookings({ limit: 100 });
                 setBookings(res.data || []);
+                const serverCounts = res.counts || res.data?.counts;
+                if (serverCounts) setBookingCounts(serverCounts);
             } catch (e) {
                 console.error(e);
             } finally {
@@ -646,6 +649,13 @@ export default function ManagerDashboard({ stats, loading, navigate, onRefresh, 
     const rejectedBookings = bookings.filter(b => b.status === 'rejected');
     const cancelledBookings = bookings.filter(b => b.status === 'cancelled');
 
+    const pendingCount = bookingCounts?.pending ?? pendingBookings.length;
+    const approvedCount = bookingCounts?.approved ?? approvedBookings.length;
+    const paidCount = bookingCounts?.paid ?? paidBookings.length;
+    const completedCount = bookingCounts?.completed ?? completedBookings.length;
+    const rejectedCount = bookingCounts?.rejected ?? rejectedBookings.length;
+    const cancelledCount = bookingCounts?.cancelled ?? cancelledBookings.length;
+
     const pendingVisits = visits.filter(v => v.status === 'pending' || v.status === 'reschedule_pending');
     const approvedVisits = visits.filter(v => v.status === 'approved' && !v.isExpired);
     const completedVisits = visits.filter(v => v.status === 'completed' || v.status === 'rejected' || (v.status === 'approved' && v.isExpired));
@@ -653,7 +663,7 @@ export default function ManagerDashboard({ stats, loading, navigate, onRefresh, 
     const statCards = [
         { title: t('dashboard.managedUnits', 'Managed Units'), value: stats?.totalProperties || 0, icon: Building2, trend: stats?.totalProperties > 0 ? `+${stats.totalProperties}` : '', color: 'bg-blue-500', delay: 0 },
         { title: t('dashboard.activeTenants', 'Active Tenants'), value: stats?.totalTenants || 0, icon: Users, trend: stats?.totalTenants > 0 ? `+${stats.totalTenants}` : '', color: 'bg-cyan-500', delay: 0.1 },
-        { title: t('dashboard.bookingRequests', 'Booking Requests'), value: pendingBookings.length, icon: CalendarDays, trend: pendingBookings.length > 0 ? '↑ New' : '', color: 'bg-indigo-500', delay: 0.2 },
+        { title: t('dashboard.bookingRequests', 'Booking Requests'), value: pendingCount, icon: CalendarDays, trend: pendingCount > 0 ? '↑ New' : '', color: 'bg-indigo-500', delay: 0.2 },
         { title: t('dashboard.pendingPayments', 'Pending Payments'), value: stats?.pendingPayments || 0, icon: CreditCard, color: 'bg-rose-500', delay: 0.3 },
     ];
 
@@ -1113,12 +1123,12 @@ export default function ManagerDashboard({ stats, loading, navigate, onRefresh, 
                         </div>
                         <div className="flex gap-1.5 p-1 rounded-xl bg-muted/65 w-fit self-start sm:self-auto overflow-x-auto scrollbar-none">
                             {[
-                                { id: 'pending', label: t('common.pending', 'Pending'), count: pendingBookings.length },
-                                { id: 'approved', label: t('manager.awaitingDeposit', 'Awaiting Deposit'), count: approvedBookings.length },
-                                { id: 'paid', label: t('manager.depositPaid', 'Deposit Paid'), count: paidBookings.length },
-                                { id: 'completed', label: t('common.completed', 'Completed'), count: completedBookings.length },
-                                { id: 'rejected', label: t('common.rejected', 'Rejected'), count: rejectedBookings.length },
-                                { id: 'cancelled', label: t('common.cancelled', 'Cancelled'), count: cancelledBookings.length }
+                                { id: 'pending', label: t('common.pending', 'Pending'), count: pendingCount },
+                                { id: 'approved', label: t('manager.awaitingDeposit', 'Awaiting Deposit'), count: approvedCount },
+                                { id: 'paid', label: t('manager.depositPaid', 'Deposit Paid'), count: paidCount },
+                                { id: 'completed', label: t('common.completed', 'Completed'), count: completedCount },
+                                { id: 'rejected', label: t('common.rejected', 'Rejected'), count: rejectedCount },
+                                { id: 'cancelled', label: t('common.cancelled', 'Cancelled'), count: cancelledCount }
                             ].map(tab => (
                                 <button
                                     key={tab.id}

@@ -1,5 +1,6 @@
 import Notification from '../models/Notification.js';
 import { asyncHandler } from '../utils/errorHandling.js';
+import { normalizePagination } from '../utils/paginationHelper.js';
 import {
     getCalendarSummary,
     getCalendarAgenda
@@ -8,8 +9,8 @@ import {
 export { getCalendarSummary, getCalendarAgenda };
 
 export const getMyNotifications = asyncHandler(async (req, res) => {
-    const { page = 1, limit = 20, startDate, endDate } = req.query;
-    const skip = (page - 1) * limit;
+    const { startDate, endDate } = req.query;
+    const { page, limit, skip } = normalizePagination(req.query, { defaultLimit: 20, maxLimit: 100 });
 
     const query = {
         recipient: req.user.userId,
@@ -35,14 +36,14 @@ export const getMyNotifications = asyncHandler(async (req, res) => {
         Notification.find(query)
             .sort({ createdAt: -1 })
             .skip(skip)
-            .limit(parseInt(limit)),
+            .limit(limit),
         Notification.countDocuments(query),
     ]);
 
     res.status(200).json({
         success: true,
         data: notifications,
-        pagination: { page: parseInt(page), limit: parseInt(limit), total, pages: Math.ceil(total / limit) },
+        pagination: { page, limit, total, pages: Math.ceil(total / limit) },
     });
 });
 
