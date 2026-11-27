@@ -1,0 +1,3 @@
+[submodule "scratch/Lease-Document-Engine"]
+    path = scratch/Lease-Document-Engine
+    url = https://github.com/Mokshasoham/Lease-Document-Engine.git
