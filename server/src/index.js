@@ -127,7 +127,7 @@ try {
   // Verify Email API configuration
   verifyEmailConfiguration();
 } catch (err) {
-  logger.error('CRITICAL BOOTSTRAP FAILURE: Server startup aborted.', err);
+  logger.error(`CRITICAL BOOTSTRAP FAILURE: Server startup aborted. ${sanitizeErrorMessage(err)}`);
   process.exit(1);
 }
 
