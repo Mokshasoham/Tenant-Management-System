@@ -19,7 +19,10 @@ const env = { ...process.env };
 delete env.TEST_MONGODB_URI;
 delete env.ALLOW_TEST_WRITES;
 delete env.TEST_ALLOW_WRITES;
-delete env.MONGODB_URI; // Never allow ambient production URI
+// Set isolated dummy/test-only defaults so clean checkouts and CI never require .env or allow ambient URIs
+env.MONGODB_URI = 'mongodb://127.0.0.1:27017/tms_unit_dummy_no_connect';
+env.JWT_SECRET = 'unit_test_only_jwt_secret_key_never_use_in_production_12345';
+env.EMAIL_ENABLED = 'false';
 env.NODE_ENV = 'test';
 env.TMS_UNIT_ONLY = 'true';
 
