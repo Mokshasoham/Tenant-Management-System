@@ -5,10 +5,11 @@ import {
     CreditCard, ShieldCheck, FileText, Download, AlertTriangle,
     RotateCcw, Sparkles, MapPin, User, CheckCircle2, Clock,
     Copy, Check, ExternalLink, Bed, Bath, Maximize2, Compass,
-    Mail, Phone, Shield
+    Mail, Phone, Shield, Loader2
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { resolveMediaUrl } from '../../utils/propertyHelper';
+import { downloadAuthenticatedReport } from '../../utils/fileAccess';
 import { leaseService } from '../../services/api';
 import { useLanguage } from '../../context/LanguageContext';
 
@@ -65,6 +66,22 @@ function ArchitecturalPlaceholder({ propertyType = 'Residence', className = '' }
     );
 }
 
+const extractLeaseFileId = (lease) => {
+    if (!lease) return null;
+    const latestDoc = Array.isArray(lease.documents) && lease.documents.length > 0
+        ? lease.documents[lease.documents.length - 1]
+        : null;
+    const candidates = [latestDoc?.fileId, lease.fileId, latestDoc?.url, lease.pdfUrl];
+    for (const candidate of candidates) {
+        if (!candidate) continue;
+        const str = String(candidate);
+        if (/^[a-f\d]{24}$/i.test(str)) return str;
+        const match = str.match(/\/api\/files\/download\/([a-f\d]{24})/i);
+        if (match) return match[1];
+    }
+    return null;
+};
+
 export default function RentalHistoryDrawer({ open, onClose }) {
     const { t, formatCurrency: fmtCurr, formatDate: fmtDate } = useLanguage();
     const [leases, setLeases] = useState([]);
@@ -73,6 +90,8 @@ export default function RentalHistoryDrawer({ open, onClose }) {
     const [error, setError] = useState(null);
     const [selectedLease, setSelectedLease] = useState(null);
     const [copiedId, setCopiedId] = useState(false);
+    const [downloadingPdf, setDownloadingPdf] = useState(false);
+    const [pdfError, setPdfError] = useState(null);
     const drawerRef = useRef(null);
 
     // Fetch history whenever drawer opens
@@ -128,6 +147,54 @@ export default function RentalHistoryDrawer({ open, onClose }) {
         navigator.clipboard.writeText(idStr);
         setCopiedId(true);
         setTimeout(() => setCopiedId(false), 2000);
+    };
+
+    const handleSelectLease = (leaseItem) => {
+        setPdfError(null);
+        setSelectedLease(leaseItem);
+    };
+
+    const handleDownloadPdf = async () => {
+        if (!selectedLease?._id || downloadingPdf) return;
+        setDownloadingPdf(true);
+        setPdfError(null);
+        try {
+            let activeLease = selectedLease;
+            let fileId = extractLeaseFileId(activeLease);
+
+            if (!fileId) {
+                const res = await leaseService.generateLeasePdf(selectedLease._id, { forceRegenerate: false });
+                const payload = res?.data || res;
+                const updatedLease = payload?.lease;
+                fileId = payload?.pdf?.fileId || extractLeaseFileId(updatedLease);
+
+                if (updatedLease) {
+                    activeLease = { ...selectedLease, ...updatedLease };
+                    setSelectedLease(activeLease);
+                    setLeases(prev => prev.map(item => (item._id === activeLease._id ? activeLease : item)));
+                }
+            }
+
+            if (!fileId) {
+                throw new Error('Lease PDF is not available yet. Both tenant and manager signatures are required.');
+            }
+
+            const safeLeaseNum = (activeLease.leaseNumber || activeLease._id || 'agreement')
+                .toString()
+                .replace(/[^a-zA-Z0-9_-]/g, '_');
+            const ok = await downloadAuthenticatedReport(
+                `/files/download/${fileId}?download=true`,
+                `Lease_${safeLeaseNum}.pdf`
+            );
+            if (!ok) {
+                setPdfError('Failed to download the lease agreement PDF. Please try again.');
+            }
+        } catch (err) {
+            console.error('Failed to download lease agreement PDF:', err);
+            setPdfError(err?.message || 'Unable to download the lease agreement PDF. Please try again.');
+        } finally {
+            setDownloadingPdf(false);
+        }
     };
 
     // Group leases by Year for Timeline structure
@@ -320,7 +387,7 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                                 {/* Most Recent Stay Spotlight */}
                                 {mostRecentLease && (
                                     <div
-                                        onClick={() => setSelectedLease(mostRecentLease)}
+                                        onClick={() => handleSelectLease(mostRecentLease)}
                                         className="p-3.5 rounded-2xl bg-emerald-500/5 hover:bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-between gap-3 cursor-pointer transition-colors group"
                                     >
                                         <div className="min-w-0 flex-1 space-y-0.5">
@@ -359,23 +426,28 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                                 {/* Top Navigation Bar */}
                                 <div className="flex items-center justify-between">
                                     <button
-                                        onClick={() => setSelectedLease(null)}
+                                        type="button"
+                                        onClick={() => handleSelectLease(null)}
                                         className="inline-flex items-center gap-2 text-xs font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 cursor-pointer group"
                                     >
                                         <ChevronLeft className="w-4 h-4 transition-transform group-hover:-translate-x-1" />
                                         <span>Back to Timeline</span>
                                     </button>
 
-                                    <a
-                                        href={`/api/leases/${selectedLease._id}/generate-pdf`}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-muted/80 hover:bg-muted border border-border text-foreground text-[11px] font-black uppercase tracking-wider transition-all"
+                                    <button
+                                        type="button"
+                                        onClick={handleDownloadPdf}
+                                        disabled={downloadingPdf}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-muted/80 hover:bg-muted border border-border text-foreground text-[11px] font-black uppercase tracking-wider transition-all disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                                         title="Download Agreement PDF"
                                     >
-                                        <Download className="w-3.5 h-3.5 text-emerald-500" />
-                                        <span>PDF</span>
-                                    </a>
+                                        {downloadingPdf ? (
+                                            <Loader2 className="w-3.5 h-3.5 text-emerald-500 animate-spin" />
+                                        ) : (
+                                            <Download className="w-3.5 h-3.5 text-emerald-500" />
+                                        )}
+                                        <span>{downloadingPdf ? 'Preparing...' : 'PDF'}</span>
+                                    </button>
                                 </div>
 
                                 {/* Panoramic Property Profile Hero */}
@@ -598,16 +670,27 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                                     </div>
                                 )}
 
+                                {pdfError && (
+                                    <div role="alert" className="p-3.5 rounded-2xl border border-rose-500/25 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-2">
+                                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                                        <span>{pdfError}</span>
+                                    </div>
+                                )}
+
                                 {/* Full Width Download PDF CTA */}
-                                <a
-                                    href={`/api/leases/${selectedLease._id}/generate-pdf`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="w-full py-4 px-5 rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-xl shadow-emerald-600/25 transition-all hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
+                                <button
+                                    type="button"
+                                    onClick={handleDownloadPdf}
+                                    disabled={downloadingPdf}
+                                    className="w-full py-4 px-5 rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-xl shadow-emerald-600/25 transition-all hover:scale-[1.01] active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                                 >
-                                    <Download className="w-4 h-4" />
-                                    <span>Download Signed Agreement (PDF)</span>
-                                </a>
+                                    {downloadingPdf ? (
+                                        <Loader2 className="w-4 h-4 animate-spin" />
+                                    ) : (
+                                        <Download className="w-4 h-4" />
+                                    )}
+                                    <span>{downloadingPdf ? 'Preparing Agreement PDF...' : 'Download Signed Agreement (PDF)'}</span>
+                                </button>
                             </motion.div>
                         )}
 
@@ -644,7 +727,7 @@ export default function RentalHistoryDrawer({ open, onClose }) {
 
                                                 {/* Luxury Real Estate Showcase Card */}
                                                 <div
-                                                    onClick={() => setSelectedLease(lease)}
+                                                    onClick={() => handleSelectLease(lease)}
                                                     className="rounded-3xl border border-border/80 bg-card/90 dark:bg-slate-900/80 backdrop-blur-md hover:border-emerald-500/40 shadow-sm hover:shadow-xl hover:shadow-emerald-500/5 transition-all duration-300 overflow-hidden cursor-pointer group-hover:-translate-y-1"
                                                 >
                                                     {/* Wide Aspect Ratio Image Banner */}
@@ -726,7 +809,7 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                                                                 type="button"
                                                                 onClick={(e) => {
                                                                     e.stopPropagation();
-                                                                    setSelectedLease(lease);
+                                                                    handleSelectLease(lease);
                                                                 }}
                                                                 className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 group-hover:text-emerald-500 transition-colors"
                                                             >

@@ -593,10 +593,12 @@ export const verifyAndProcessPaymentInternal = async ({
         if (lease) {
             const signatureToUse = signature || lease.signature;
             if (signatureToUse) {
-                lease.signature = signatureToUse;
-                lease.signatureType = 'draw';
-                lease.signedBy = `${tenant.firstName} ${tenant.lastName}`;
-                lease.signedAt = new Date();
+                if (!lease.signature) {
+                    lease.signature = signatureToUse;
+                    lease.signatureType = 'draw';
+                    lease.signedBy = `${tenant.firstName} ${tenant.lastName}`;
+                    lease.signedAt = new Date();
+                }
                 if (!isFuture) {
                     lease.status = 'active';
                 }
@@ -1682,7 +1684,7 @@ export const processMockPayment = asyncHandler(async (req, res, next) => {
             const orderIdToVerify = booking.razorpayOrderId;
             const paymentIdToVerify = `pay_mock_${crypto.randomBytes(12).toString('hex')}`;
             const signatureToVerify = generateMockSignature(orderIdToVerify, paymentIdToVerify);
-            const leaseSignature = req.body.signature || 'data:image/png;base64,mock_signature';
+            const leaseSignature = req.body.signature || null;
 
             const paidBooking = await verifyAndProcessPaymentInternal({
                 bookingId: booking._id,
@@ -1864,10 +1866,12 @@ export const processMockPayment = asyncHandler(async (req, res, next) => {
                 status: 'pending', // Always start as pending; cron job activates it and completes booking
                 createdBy: managerId,
                 terms: 'Simulated for demo.',
-                signature: 'MOCK-SIGNATURE-BASE64',
-                signatureType: 'draw',
-                signedBy: `${tenant.firstName} ${tenant.lastName}`,
-                signedAt: new Date(),
+                ...(req.body.signature ? {
+                    signature: req.body.signature,
+                    signatureType: 'draw',
+                    signedBy: `${tenant.firstName} ${tenant.lastName}`,
+                    signedAt: new Date(),
+                } : {}),
                 maintenanceEnabled: isMaint,
                 maintenanceAccessStatus: isMaint ? 'included' : 'locked',
                 maintenancePlan: isMaint ? 'included' : 'none',
@@ -1986,6 +1990,7 @@ export const processMockPayment = asyncHandler(async (req, res, next) => {
 
         // Update property status: only occupied if start date has arrived
         console.log('[MockPay] Trace: Finalizing');
+        const isFuture = new Date(booking.startDate) > new Date();
         if (!isFuture) {
             await Property.findByIdAndUpdate(propertyId, {
                 $set: { status: 'occupied', currentTenant: tenant._id }

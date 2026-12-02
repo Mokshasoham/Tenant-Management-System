@@ -1,5 +1,6 @@
 import User from '../models/User.js';
 import ProfileAudit from '../models/ProfileAudit.js';
+import FileMetadata from '../models/FileMetadata.js';
 import FILE_CATEGORIES from '../constants/fileCategories.js';
 import { uploadFileBuffer, deleteFileFromStorage } from '../services/fileService.js';
 import { hashPassword, comparePassword } from '../utils/password.js';
@@ -8,6 +9,8 @@ import { disconnectUserSockets } from '../socket/socketEmitter.js';
 import { AppError, asyncHandler } from '../utils/errorHandling.js';
 import logger from '../utils/logger.js';
 import crypto from 'crypto';
+import mongoose from 'mongoose';
+import path from 'path';
 import sendEmail from '../utils/sendEmail.js';
 import { OAuth2Client } from 'google-auth-library';
 import config from '../config/config.js';
@@ -299,6 +302,44 @@ export const updateProfile = asyncHandler(async (req, res) => {
   });
 });
 
+const cleanupPreviousAvatar = async (previousAvatar, userId) => {
+  if (!previousAvatar || typeof previousAvatar !== 'string') return;
+
+  try {
+    if (previousAvatar.includes('/api/files/download/')) {
+      const rawFileId = previousAvatar.split('/api/files/download/')[1]?.split('?')[0]?.trim();
+      if (rawFileId && mongoose.Types.ObjectId.isValid(rawFileId)) {
+        const meta = await FileMetadata.findOne({
+          _id: rawFileId,
+          uploader: userId,
+          category: FILE_CATEGORIES.AVATARS
+        });
+        if (meta?.key) {
+          await deleteFileFromStorage(meta.key, path.basename(meta.key));
+        }
+        return;
+      }
+    }
+
+    if (previousAvatar.includes('/api/files/access/')) {
+      const rawName = previousAvatar.split('/api/files/access/')[1]?.split('?')[0]?.trim();
+      const cleanName = rawName ? path.basename(rawName) : null;
+      if (!cleanName || cleanName === '.' || cleanName === '..') return;
+
+      const key = `avatars/${cleanName}`;
+      const existingMeta = await FileMetadata.findOne({
+        $or: [{ key }, { url: `/api/files/access/${cleanName}` }]
+      });
+      if (existingMeta && existingMeta.uploader && String(existingMeta.uploader) !== String(userId)) {
+        return;
+      }
+      await deleteFileFromStorage(key, cleanName);
+    }
+  } catch (delErr) {
+    logger.warn(`Failed to delete previous avatar storage file: ${delErr.message}`);
+  }
+};
+
 export const uploadAvatar = asyncHandler(async (req, res) => {
   if (!req.file) {
     throw new AppError('Please select an image file to upload', 400);
@@ -334,26 +375,16 @@ export const uploadAvatar = asyncHandler(async (req, res) => {
     );
   } catch (updateErr) {
     logger.error(`[Avatar Upload Error] Database update failed. Rolling back uploaded avatar ${uploadResult.key}:`, updateErr);
-    const cleanUploadName = uploadResult.key ? uploadResult.key.split('/').pop() : uploadResult.filename;
-    await deleteFileFromStorage(uploadResult.key, cleanUploadName);
+    if (!uploadResult._isDeduplicated) {
+      const cleanUploadName = uploadResult.key ? uploadResult.key.split('/').pop() : uploadResult.filename;
+      await deleteFileFromStorage(uploadResult.key, cleanUploadName);
+    }
     throw new AppError('Failed to update profile avatar. Upload rolled back.', 500);
   }
 
   // Clean up previous storage file ONLY AFTER successful database update
-  if (previousAvatar && typeof previousAvatar === 'string' && previousAvatar !== uploadResult.url) {
-    let cleanName = null;
-    if (previousAvatar.includes('/api/files/access/')) {
-      cleanName = previousAvatar.split('/api/files/access/')[1];
-    } else if (previousAvatar.includes('/api/files/download/')) {
-      cleanName = previousAvatar.split('/api/files/download/')[1];
-    }
-    if (cleanName) {
-      try {
-        await deleteFileFromStorage(`avatars/${cleanName}`, cleanName);
-      } catch (delErr) {
-        logger.warn(`Failed to delete previous avatar storage file: ${delErr.message}`);
-      }
-    }
+  if (previousAvatar && previousAvatar !== uploadResult.url) {
+    await cleanupPreviousAvatar(previousAvatar, req.user.userId);
   }
 
   // Audit Log
@@ -383,22 +414,7 @@ export const deleteAvatar = asyncHandler(async (req, res) => {
   }
 
   const previousAvatar = existingUser.avatar;
-
-  if (previousAvatar && typeof previousAvatar === 'string') {
-    let cleanName = null;
-    if (previousAvatar.includes('/api/files/access/')) {
-      cleanName = previousAvatar.split('/api/files/access/')[1];
-    } else if (previousAvatar.includes('/api/files/download/')) {
-      cleanName = previousAvatar.split('/api/files/download/')[1];
-    }
-    if (cleanName) {
-      try {
-        await deleteFileFromStorage(`avatars/${cleanName}`, cleanName);
-      } catch (delErr) {
-        logger.warn(`Failed to delete avatar storage file: ${delErr.message}`);
-      }
-    }
-  }
+  await cleanupPreviousAvatar(previousAvatar, req.user.userId);
 
   const user = await User.findByIdAndUpdate(
     req.user.userId,

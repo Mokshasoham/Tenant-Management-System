@@ -10,7 +10,7 @@ import DepositSettlement from '../models/DepositSettlement.js';
 import AutoPay from '../models/AutoPay.js';
 import { AppError, asyncHandler } from '../utils/errorHandling.js';
 import logger from '../utils/logger.js';
-import { leaseLifecycleService } from '../modules/lease-engine/leaseLifecycleService.js';
+import { leaseLifecycleService, hasRequiredLeaseSignatures } from '../modules/lease-engine/leaseLifecycleService.js';
 import { calculateNextPaymentDue } from '../utils/paymentSchedule.js';
 import { resolvePropertyUrls } from './propertyController.js';
 import { resolveLeaseLifecycle, computeLeasePaymentSummary, isLeaseAuthoritativelyActive } from '../utils/leaseLifecycle.js';
@@ -108,7 +108,16 @@ export const getMyLease = asyncHandler(async (req, res) => {
       lease.save().catch(e => logger.warn('[LAZY LEASE SYNC ERROR]', e));
     } else if (lease.status === 'pending' && lifecycle.effectiveStatus === 'active') {
       lease.status = 'active';
-      lease.save().catch(e => logger.warn('[LAZY LEASE ACTIVATE ERROR]', e));
+      lease.save()
+        .then(() => {
+          if (hasRequiredLeaseSignatures(lease) && lease.documentGeneration?.status !== 'completed') {
+            return leaseLifecycleService.dispatch('LEASE_ACTIVATED', {
+              leaseId: lease._id,
+              user,
+            });
+          }
+        })
+        .catch(e => logger.warn('[LAZY LEASE ACTIVATE ERROR]', e));
     }
 
     const resolved = resolveLeaseUrls(lease, req);
@@ -489,9 +498,101 @@ export const getMoveOutRequests = asyncHandler(async (req, res) => {
   res.status(200).json({ success: true, data: enriched, pagination: { page, limit, total, pages: Math.ceil(total / limit) }, activeCount });
 });
 
+const isAdminCaller = (user) => Boolean(
+  user?.role === 'super_admin' ||
+  user?.isSuperAdmin === true ||
+  user?.role === 'admin'
+);
+
+/**
+ * Evaluates role and ownership access to a Lease for both read and PDF operations.
+ * Returns { authorized: boolean, statusCode?: number, message?: string }.
+ */
+const evaluateLeaseAccess = async (lease, req) => {
+  const requesterId = getAuthenticatedUserId(req);
+  if (!req?.user || !requesterId) {
+    return { authorized: false, statusCode: 401, message: 'Authentication required' };
+  }
+
+  if (isAdminCaller(req.user)) {
+    return { authorized: true };
+  }
+
+  const requesterIdStr = requesterId.toString();
+
+  if (req.user.role === 'manager') {
+    if (!lease) {
+      return { authorized: false, statusCode: 403, message: 'Forbidden: Access denied to this lease' };
+    }
+    const property = (
+      lease.property &&
+      typeof lease.property === 'object' &&
+      ('manager' in lease.property || 'owner' in lease.property)
+    )
+      ? lease.property
+      : await Property.findById(lease.property?._id || lease.property);
+
+    if (!property) {
+      return {
+        authorized: false,
+        statusCode: 404,
+        message: 'Property associated with this lease not found',
+      };
+    }
+
+    const propertyManagerId = (property.manager?._id || property.manager)?.toString();
+    const propertyOwnerId = (property.owner?._id || property.owner)?.toString();
+    const isAssignedManager = Boolean(propertyManagerId && propertyManagerId === requesterIdStr);
+    const isPropertyOwner = Boolean(propertyOwnerId && propertyOwnerId === requesterIdStr);
+
+    if (!isAssignedManager && !isPropertyOwner) {
+      return { authorized: false, statusCode: 403, message: 'Forbidden: Access denied to this lease' };
+    }
+    return { authorized: true };
+  }
+
+  if (isTenantRole(req.user)) {
+    if (!lease) {
+      return { authorized: false, statusCode: 403, message: 'Forbidden: Access denied to this lease' };
+    }
+
+    const user = await User.findById(requesterIdStr).select('_id email');
+    if (!user) {
+      return { authorized: false, statusCode: 404, message: 'User not found' };
+    }
+
+    const normalizedEmail = user.email ? String(user.email).trim().toLowerCase() : '';
+    if (!normalizedEmail) {
+      return { authorized: false, statusCode: 403, message: 'Forbidden: Access denied to this lease' };
+    }
+
+    const tenants = await Tenant.find({ email: normalizedEmail });
+    const tenantIds = tenants.map((t) => t._id.toString());
+    const leaseTenantId = lease.tenant?._id
+      ? lease.tenant._id.toString()
+      : lease.tenant?.toString();
+
+    if (!leaseTenantId || !tenantIds.includes(leaseTenantId)) {
+      return { authorized: false, statusCode: 403, message: 'Forbidden: Access denied to this lease' };
+    }
+    return { authorized: true };
+  }
+
+  return { authorized: false, statusCode: 403, message: 'Forbidden: Access denied to this lease' };
+};
+
 export const getLeaseById = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const userId = getAuthenticatedUserId(req);
+  if (!req?.user || !userId) {
+    throw new AppError('Authentication required', 401);
+  }
+
+  const isAdmin = isAdminCaller(req.user);
+  if (!isAdmin && req.user.role !== 'manager' && !isTenantRole(req.user)) {
+    throw new AppError('Forbidden: Access denied to this lease', 403);
+  }
+
   let lease = null;
 
   if (mongoose.Types.ObjectId.isValid(id)) {
@@ -512,26 +613,18 @@ export const getLeaseById = asyncHandler(async (req, res) => {
       .populate('renewedFrom', 'leaseNumber startDate endDate rentAmount status');
   }
 
-  if (!lease) {
-    throw new AppError('Lease not found', 404);
-  }
-
-  // Manager authorization: verify manager owns property
-  if (req.user?.role === 'manager') {
-    const propIds = await getManagerPropertyIds(userId);
-    const leasePropId = lease.property?._id ? lease.property._id.toString() : lease.property?.toString();
-    if (!propIds.map(String).includes(leasePropId)) {
+  if (isAdmin) {
+    if (!lease) {
+      throw new AppError('Lease not found', 404);
+    }
+  } else {
+    if (!lease) {
       throw new AppError('Forbidden: Access denied to this lease', 403);
     }
-  }
-
-  // Tenant authorization: verify strict tenant ownership
-  if (isTenantRole(req.user)) {
-    const { tenant } = await getAuthenticatedTenant(req);
-    const leaseTenantId = lease.tenant?._id ? String(lease.tenant._id) : (lease.tenant ? String(lease.tenant) : '');
-
-    if (!tenant || leaseTenantId !== String(tenant._id)) {
-      throw new AppError('Access denied. You do not own this lease.', 403);
+    const access = await evaluateLeaseAccess(lease, req);
+    if (!access.authorized) {
+      // Uniform 403 response prevents lease ID / leaseNumber enumeration
+      throw new AppError('Forbidden: Access denied to this lease', 403);
     }
   }
 
@@ -989,9 +1082,10 @@ export const signLease = asyncHandler(async (req, res) => {
 
   await lease.save();
 
-  // If lease became active, dispatch LEASE_ACTIVATED lifecycle event (non-blocking for response)
-  if (lease.status === 'active') {
-    leaseLifecycleService.dispatch('LEASE_ACTIVATED', {
+  // Only generate final PDF once both tenant and manager signatures are complete
+  if (hasRequiredLeaseSignatures(lease)) {
+    const lifecycleEvent = lease.status === 'active' ? 'LEASE_ACTIVATED' : 'LEASE_SIGNED';
+    leaseLifecycleService.dispatch(lifecycleEvent, {
       leaseId: lease._id,
       user: req.user,
     }).catch(err => logger.error(`[signLease] Lifecycle dispatch error: ${err.message}`));
@@ -1008,12 +1102,41 @@ export const signLease = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * Enforces role- and relationship-based access control for lease PDF generation.
+ * Preserves existing admin/super_admin, manager (assigned/owner), and tenant ownership rules.
+ */
+const authorizeLeasePdfAccess = async (lease, req) => {
+  const access = await evaluateLeaseAccess(lease, req);
+  if (!access.authorized) {
+    throw new AppError(access.message, access.statusCode);
+  }
+};
+
 export const generateLeasePDF = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { forceRegenerate = true } = req.body;
+  const { forceRegenerate = true } = req.body || {};
+
+  const requesterId = getAuthenticatedUserId(req);
+  if (!req?.user || !requesterId) {
+    throw new AppError('Authentication required to generate lease PDF', 401);
+  }
+
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new AppError('Invalid lease ID format', 400);
+  }
 
   const lease = await Lease.findById(id);
   if (!lease) throw new AppError('Lease not found', 404);
+
+  await authorizeLeasePdfAccess(lease, req);
+
+  if (!hasRequiredLeaseSignatures(lease)) {
+    throw new AppError(
+      'Both tenant signature and manager counter-signature are required before generating a lease PDF.',
+      400
+    );
+  }
 
   const pdfResult = await leaseLifecycleService.dispatch('LEASE_REGENERATION_REQUESTED', {
     leaseId: lease._id,
@@ -1028,7 +1151,7 @@ export const generateLeasePDF = asyncHandler(async (req, res) => {
     message: 'Lease PDF generated successfully',
     data: {
       pdf: pdfResult,
-      lease: resolveLeaseUrls(updatedLease, req),
+      lease: resolveLeaseUrls(updatedLease || lease, req),
     },
   });
 });
@@ -1193,8 +1316,9 @@ export const managerSignLease = asyncHandler(async (req, res) => {
 
   await lease.save();
 
-  if (lease.status === 'active') {
-    leaseLifecycleService.dispatch('LEASE_ACTIVATED', {
+  if (hasRequiredLeaseSignatures(lease)) {
+    const lifecycleEvent = lease.status === 'active' ? 'LEASE_ACTIVATED' : 'LEASE_SIGNED';
+    leaseLifecycleService.dispatch(lifecycleEvent, {
       leaseId: lease._id,
       user: req.user,
     }).catch(err => logger.error(`[managerSignLease] Lifecycle dispatch error: ${err.message}`));

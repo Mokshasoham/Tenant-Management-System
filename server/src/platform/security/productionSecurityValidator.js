@@ -132,6 +132,9 @@ export const validateProductionSecurityConfig = () => {
   if (process.env.STORAGE_ALLOW_LOCAL === 'true') {
     errors.push('STORAGE_ALLOW_LOCAL: Local disk storage override is strictly forbidden in production. S3 persistent storage is required.');
   }
+  if ((process.env.STAGING_ALLOW_MONGO_STORAGE || '').trim().toLowerCase() === 'true') {
+    errors.push('STAGING_ALLOW_MONGO_STORAGE: Staging MongoDB binary storage fallback is strictly forbidden in production.');
+  }
   const s3Bucket = process.env.AWS_S3_BUCKET_NAME || process.env.S3_BUCKET_NAME;
   if (!s3Bucket) {
     errors.push('AWS_S3_BUCKET_NAME: S3 bucket name is missing in production. Persistent cloud storage is required.');

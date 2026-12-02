@@ -87,6 +87,7 @@ export const leaseService = {
   getLeaseStats: () => apiClient.get('/leases/stats'),
   signLease: (id, data) => apiClient.post(`/leases/${id}/sign`, data),
   counterSignLease: (id, data) => apiClient.post(`/leases/${id}/manager-sign`, data),
+  generateLeasePdf: (id, data = { forceRegenerate: false }) => apiClient.post(`/leases/${id}/generate-pdf`, data),
   getLeaseChecklist: (id) => apiClient.get(`/leases/${id}/checklist?t=${Date.now()}`),
   // Manager Renewal & Move-Out operations
   getRenewalRequests: () => apiClient.get('/renewals'),

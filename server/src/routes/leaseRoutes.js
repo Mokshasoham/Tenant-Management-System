@@ -1,6 +1,6 @@
 import express from 'express';
 import * as leaseController from '../controllers/leaseController.js';
-import { authenticate, managerOrAdmin } from '../middleware/auth.js';
+import { authenticate, authorize, managerOrAdmin } from '../middleware/auth.js';
 
 const router = express.Router();
 
@@ -23,7 +23,11 @@ router.post('/', managerOrAdmin, leaseController.createLease);
 router.put('/:id', managerOrAdmin, leaseController.updateLease);
 router.post('/:id/terminate', managerOrAdmin, leaseController.terminateLease);
 router.post('/:id/documents', managerOrAdmin, leaseController.uploadLeaseDocument);
-router.post('/:id/generate-pdf', leaseController.generateLeasePDF);
+router.post(
+  '/:id/generate-pdf',
+  authorize('tenant', 'user', 'manager', 'admin', 'super_admin'),
+  leaseController.generateLeasePDF
+);
 router.post('/:id/manager-sign', managerOrAdmin, leaseController.managerSignLease);
 
 export default router;

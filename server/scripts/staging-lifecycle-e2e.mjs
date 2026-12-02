@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { chromium } from 'playwright';
 
-const FRONTEND = (process.env.STAGING_FRONTEND_URL || 'https://staging.d1fq6q7ihzuzlq.amplifyapp.com').replace(/\/$/, '');
+const FRONTEND = (process.env.STAGING_FRONTEND_URL || 'https://tenant-management-staging.pages.dev').replace(/\/$/, '');
 const API = (process.env.STAGING_API_BASE_URL || 'https://tenant-management-backend-staging.onrender.com/api').replace(/\/$/, '');
 const marker = (process.env.GITHUB_RUN_ID || Date.now().toString()) + '-' + (process.env.GITHUB_RUN_ATTEMPT || '1') + '-' + crypto.randomBytes(3).toString('hex');
 const outDir = path.resolve(process.env.E2E_ARTIFACT_DIR || 'artifacts/staging-lifecycle');
@@ -180,7 +180,7 @@ async function createPropertyUi(manager, name) {
   }
 }
 async function main() {
-  if (new URL(FRONTEND).hostname !== 'staging.d1fq6q7ihzuzlq.amplifyapp.com' || new URL(API).hostname !== 'tenant-management-backend-staging.onrender.com') throw new Error('Safety guard refused non-staging URLs.');
+  if (new URL(FRONTEND).hostname !== 'tenant-management-staging.pages.dev' || new URL(API).hostname !== 'tenant-management-backend-staging.onrender.com') throw new Error('Safety guard refused non-staging URLs.');
   await fs.mkdir(outDir, { recursive: true });
   const health = await api('/health'); check('backend.health', Boolean(health && health.success), 'Staging health endpoint succeeded.');
   const browser = await chromium.launch({ headless: true });

@@ -57,7 +57,12 @@ const unitTestSuites = [
   'tests/unit/phase4e4AuthorizationRemediation.test.js',
   'tests/unit/phase4e5MediumSeverityAuthorization.test.js',
   'tests/unit/phase4e6LowSeverityAuthorization.test.js',
-  'tests/unit/phase4f2ProductionSafetyRemediation.test.js'
+  'tests/unit/phase4f2ProductionSafetyRemediation.test.js',
+  'tests/unit/mockPaymentIntegration.test.js',
+  'tests/unit/futureLeasePdfGeneration.test.js',
+  'tests/unit/generateLeasePdfAuthorization.test.js',
+  'tests/unit/leaseReadAuthorization.test.js',
+  'tests/unit/stagingMongoFileStorage.test.js'
 ];
 
 const passthroughArgs = process.argv.slice(2);

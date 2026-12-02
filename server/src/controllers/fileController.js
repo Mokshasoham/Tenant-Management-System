@@ -359,7 +359,13 @@ export const accessFileByFilename = asyncHandler(async (req, res) => {
     }
   }
 
-  // 3. Try legacy FileStorage lookup directly
+  // 3. Reject orphaned private category prefixes before legacy FileStorage lookup
+  const PRIVATE_FILENAME_PREFIX = /^(?:chat|kyc|leases?|invoices?|receipts?|maintenance|maint|before|during|after|voicenote|verification|inspections?|feedback)[-_]/i;
+  if (PRIVATE_FILENAME_PREFIX.test(safeFilename)) {
+    throw new AppError('Forbidden: Access to private files requires authentication', 403);
+  }
+
+  // 4. Try legacy FileStorage lookup directly (non-private legacy filenames only)
   const dbFile = await FileStorage.findOne({ filename: safeFilename });
   if (dbFile && dbFile.data) {
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');

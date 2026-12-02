@@ -778,6 +778,186 @@ describe('Mock Payment Integration Regression Test Suite', () => {
       expect(res.body.data.razorpayPaymentId).toMatch(/^pay_mock_/);
       expect(res.body.data.razorpayPaymentId).not.toBe('pay_attacker_forged_999');
       expect(res.body.data.paymentStatus).toBe('paid');
+      // And no fake tenant signature was injected onto the lease
+      expect(fakeLease.signature).toBeUndefined();
+      expect(fakeLease.signedBy).toBeUndefined();
+      expect(fakeLease.signedAt).toBeUndefined();
+      expect(fakeLease.status).toBe('pending');
+    });
+
+    it('creates an unsigned pending lease on booking mock payment when request omits signature (does not bypass tenant signing or KYC)', async () => {
+      const bookingId = new mongoose.Types.ObjectId();
+      const userId = new mongoose.Types.ObjectId();
+      const managerId = new mongoose.Types.ObjectId();
+      const mockOrderId = 'order_mock_unsigned_new_lease_1';
+
+      const fakeBooking = {
+        _id: bookingId,
+        user: userId,
+        manager: managerId,
+        property: {
+          _id: new mongoose.Types.ObjectId(),
+          manager: managerId,
+          name: 'Signature Required Residency',
+          depositAmount: 10000,
+          rentAmount: 5000
+        },
+        startDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        endDate: new Date(Date.now() + 187 * 24 * 60 * 60 * 1000),
+        razorpayOrderId: mockOrderId,
+        totalAmount: 10100,
+        timeline: [],
+        status: 'pending',
+        paymentStatus: 'pending',
+        escrowStatus: 'pending',
+        save: jest.fn().mockResolvedValue(true)
+      };
+
+      jest.spyOn(Booking, 'findById').mockReturnValue({
+        populate: jest.fn().mockReturnValue({
+          session: jest.fn().mockResolvedValue(fakeBooking),
+          then: (res) => Promise.resolve(fakeBooking).then(res)
+        })
+      });
+
+      jest.spyOn(User, 'findById').mockResolvedValue({
+        _id: userId,
+        firstName: 'Ravi',
+        lastName: 'Verma',
+        email: 'ravi@example.com'
+      });
+
+      const fakeTenant = {
+        _id: new mongoose.Types.ObjectId(),
+        firstName: 'Ravi',
+        lastName: 'Verma',
+        email: 'ravi@example.com',
+        leases: [],
+        save: jest.fn().mockResolvedValue(true)
+      };
+      jest.spyOn(Tenant, 'findOne').mockResolvedValue(fakeTenant);
+      jest.spyOn(Tenant, 'find').mockReturnValue({
+        select: jest.fn().mockResolvedValue([{ _id: fakeTenant._id }])
+      });
+
+      jest.spyOn(Lease, 'findOne').mockResolvedValue(null);
+      let capturedCreateDocs = null;
+      const createdLease = {
+        _id: new mongoose.Types.ObjectId(),
+        leaseNumber: 'LEASE-UNSIGNED-1',
+        booking: bookingId,
+        property: fakeBooking.property._id,
+        tenant: fakeTenant._id,
+        status: 'pending',
+        save: jest.fn().mockResolvedValue(true)
+      };
+      jest.spyOn(Lease, 'create').mockImplementation(async (docs) => {
+        capturedCreateDocs = Array.isArray(docs) ? docs : [docs];
+        return [createdLease];
+      });
+      jest.spyOn(Lease, 'findById').mockReturnValue({
+        session: jest.fn().mockResolvedValue(createdLease)
+      });
+
+      jest.spyOn(Bill, 'create').mockResolvedValue({ _id: new mongoose.Types.ObjectId(), save: jest.fn() });
+      jest.spyOn(Payment, 'findOne').mockResolvedValue(null);
+      jest.spyOn(Payment, 'create').mockResolvedValue({ _id: new mongoose.Types.ObjectId(), save: jest.fn() });
+
+      const req = {
+        body: {
+          bookingId: bookingId.toString(),
+          razorpayOrderId: mockOrderId
+        },
+        user: { userId: userId.toString() }
+      };
+      const res = createMockRes();
+
+      await invokeHandler(processMockPayment, req, res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.paymentStatus).toBe('paid');
+      expect(capturedCreateDocs).toHaveLength(1);
+      expect(capturedCreateDocs[0].signature).toBeUndefined();
+      expect(capturedCreateDocs[0].signedBy).toBeUndefined();
+      expect(capturedCreateDocs[0].signedAt).toBeUndefined();
+      expect(createdLease.signature).toBeUndefined();
+      expect(createdLease.signedBy).toBeUndefined();
+      expect(createdLease.signedAt).toBeUndefined();
+      expect(createdLease.status).toBe('pending');
+    });
+
+    it('does not insert MOCK-SIGNATURE-BASE64 in legacy propertyId mock payment path when request omits signature', async () => {
+      const propertyId = new mongoose.Types.ObjectId();
+      const userId = new mongoose.Types.ObjectId();
+      const managerId = new mongoose.Types.ObjectId();
+
+      jest.spyOn(Property, 'findById').mockResolvedValue({
+        _id: propertyId,
+        name: 'Legacy Path Villa',
+        rentAmount: 12000,
+        depositAmount: 24000,
+        manager: managerId,
+        owner: managerId
+      });
+      jest.spyOn(Property, 'findByIdAndUpdate').mockResolvedValue(true);
+      jest.spyOn(User, 'findById').mockResolvedValue({
+        _id: userId,
+        firstName: 'Anita',
+        lastName: 'Rao',
+        email: 'anita@example.com',
+        phone: '9876543210'
+      });
+      jest.spyOn(Booking, 'create').mockResolvedValue({
+        _id: new mongoose.Types.ObjectId(),
+        startDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        endDate: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
+        totalAmount: 12000,
+        paymentReference: 'MOCK-LEGACY-1'
+      });
+      jest.spyOn(Tenant, 'findOne').mockResolvedValue({
+        _id: new mongoose.Types.ObjectId(),
+        firstName: 'Anita',
+        lastName: 'Rao',
+        email: 'anita@example.com',
+        leases: [],
+        save: jest.fn().mockResolvedValue(true)
+      });
+      jest.spyOn(Lease, 'findOne').mockResolvedValue(null);
+      let capturedLeasePayload = null;
+      jest.spyOn(Lease, 'create').mockImplementation(async (doc) => {
+        capturedLeasePayload = doc;
+        return {
+          _id: new mongoose.Types.ObjectId(),
+          leaseNumber: 'LEASE-MOCK-TEST',
+          rentAmount: doc.rentAmount,
+          status: doc.status,
+          documents: [],
+          save: jest.fn().mockResolvedValue(true)
+        };
+      });
+      jest.spyOn(Bill, 'create').mockResolvedValue({ _id: new mongoose.Types.ObjectId(), save: jest.fn().mockResolvedValue(true) });
+      jest.spyOn(Payment, 'findOne').mockResolvedValue(null);
+      jest.spyOn(Payment, 'create').mockResolvedValue({ _id: new mongoose.Types.ObjectId(), save: jest.fn().mockResolvedValue(true) });
+
+      const req = {
+        body: {
+          propertyId: propertyId.toString(),
+          amount: 12000,
+          startDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+        },
+        user: { userId: userId.toString() }
+      };
+      const res = createMockRes();
+
+      await invokeHandler(processMockPayment, req, res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.body.success).toBe(true);
+      expect(capturedLeasePayload).toBeTruthy();
+      expect(capturedLeasePayload.signature).toBeUndefined();
+      expect(capturedLeasePayload.signedBy).toBeUndefined();
+      expect(capturedLeasePayload.signedAt).toBeUndefined();
     });
   });
 

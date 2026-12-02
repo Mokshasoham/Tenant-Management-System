@@ -71,6 +71,7 @@ import verificationService from '../services/verificationService.js';
 import NotificationService from '../services/NotificationService.js';
 import { getLeaseFeedbackEligibility } from '../services/feedbackService.js';
 import { withDistributedLock, generateOwnerId } from '../services/distributedLockService.js';
+import { leaseLifecycleService, hasRequiredLeaseSignatures } from '../modules/lease-engine/leaseLifecycleService.js';
 import logger from './logger.js';
 
 /**
@@ -1298,6 +1299,12 @@ export const startCronJobs = () => {
                             // ── All checklist items passed — activate the lease ──
                             lease.status = 'active';
                             await lease.save();
+
+                            if (hasRequiredLeaseSignatures(lease) && lease.documentGeneration?.status !== 'completed') {
+                                await leaseLifecycleService.dispatch('LEASE_ACTIVATED', {
+                                    leaseId: lease._id,
+                                }).catch(err => logger.error(`[CRON] Lease PDF dispatch error for ${lease.leaseNumber}: ${err.message}`));
+                            }
 
                             // Update property status to occupied and set currentTenant
                             await Property.findByIdAndUpdate(lease.property, {

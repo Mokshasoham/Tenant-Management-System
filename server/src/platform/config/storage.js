@@ -11,6 +11,19 @@ const hasS3Config = Boolean(
   (process.env.AWS_S3_BUCKET_NAME || process.env.S3_BUCKET_NAME)
 );
 
+/** Maximum binary size permitted in staging MongoDB FileStorage (12 MiB, safely under 16 MiB BSON limit). */
+export const MAX_STAGING_MONGO_FILE_BYTES = 12 * 1024 * 1024;
+
+/**
+ * Evaluates dynamically whether staging-only MongoDB FileStorage fallback is explicitly enabled.
+ * Strictly requires both APP_ENV=staging and STAGING_ALLOW_MONGO_STORAGE=true.
+ */
+export const isStagingMongoStorageAllowed = () => {
+  const appEnv = (process.env.APP_ENV || '').trim().toLowerCase();
+  const explicitFlag = (process.env.STAGING_ALLOW_MONGO_STORAGE || '').trim().toLowerCase();
+  return appEnv === 'staging' && explicitFlag === 'true';
+};
+
 export default {
   localPath: path.join(__dirname, '..', '..', '..', 'uploads'),
   tempPath: path.resolve(process.env.STORAGE_TEMP_PATH || path.join(os.tmpdir(), 'tms-property-uploads')),

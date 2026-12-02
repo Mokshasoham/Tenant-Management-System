@@ -10,7 +10,10 @@ import FileMetadata from '../models/FileMetadata.js';
 import FileStorage from '../models/FileStorage.js';
 import logger from '../utils/logger.js';
 import config from '../config/config.js';
-import storageConfig from '../platform/config/storage.js';
+import storageConfig, {
+  MAX_STAGING_MONGO_FILE_BYTES,
+  isStagingMongoStorageAllowed,
+} from '../platform/config/storage.js';
 import { resolveSafeStoragePath, isPathWithinRoot } from '../platform/storage/storageProvider.js';
 import { isManagerPropertyOwner } from '../utils/managerHelper.js';
 import { fileURLToPath } from 'url';
@@ -147,7 +150,13 @@ export const uploadFileBuffer = async (
   const isS3Configured = Boolean(s3Client && s3Bucket);
 
   if (uploaderId) {
-    const existingMetadata = await FileMetadata.findOne({ sha256, uploader: uploaderId, category });
+    const dedupQuery = {
+      sha256,
+      uploader: uploaderId,
+      category,
+      ...(relatedEntityId ? { relatedEntity: relatedEntityId } : {}),
+    };
+    const existingMetadata = await FileMetadata.findOne(dedupQuery);
     if (existingMetadata) {
       const cleanName = existingMetadata.key ? existingMetadata.key.split('/').pop() : existingMetadata.filename;
       const categoryDir = existingMetadata.category || category;
@@ -228,13 +237,8 @@ export const uploadFileBuffer = async (
       }
       throw new AppError('File storage service is temporarily unavailable. Please try again.', 503);
     }
-  } else {
-    // 4. Local Disk storage (when S3 is not configured)
-    if (!storageConfig.allowLocalStorage || storageConfig.isProduction) {
-      logger.error('[FileService] S3 storage backend is required in production environment but not configured.');
-      throw new AppError('File storage backend is not configured for production environment.', 500);
-    }
-
+  } else if (!storageConfig.isProduction && storageConfig.allowLocalStorage) {
+    // 4a. Local Disk storage (non-production development/test when S3 is not configured)
     logger.info(`[FileService] S3 not configured. Storing ${filename} to local filesystem.`);
     try {
       const localFilePath = resolveSafeStoragePath(storageConfig.localPath, category || 'chat', cleanFilename);
@@ -255,6 +259,32 @@ export const uploadFileBuffer = async (
       if (err instanceof AppError) throw err;
       throw new AppError('File storage persistence failure', 500);
     }
+  } else if (isStagingMongoStorageAllowed()) {
+    // 4b. Staging-only MongoDB FileStorage fallback (APP_ENV=staging && STAGING_ALLOW_MONGO_STORAGE=true)
+    if (fileSize > MAX_STAGING_MONGO_FILE_BYTES) {
+      throw new AppError(
+        `File exceeds the ${MAX_STAGING_MONGO_FILE_BYTES / (1024 * 1024)} MiB staging MongoDB storage limit. Configure S3 for larger uploads.`,
+        413
+      );
+    }
+
+    logger.info(`[FileService] S3 not configured. Storing ${filename} in staging MongoDB FileStorage.`);
+    try {
+      const storageBuffer = filePath ? await fs.promises.readFile(filePath) : buffer;
+      await FileStorage.findOneAndUpdate(
+        { filename: cleanFilename },
+        { filename: cleanFilename, mimeType, data: storageBuffer },
+        { upsert: true, new: true }
+      );
+      url = `/api/files/download/pending`;
+    } catch (err) {
+      logger.error('[FileService Staging Mongo Fallback Error] Failed to persist file:', err);
+      if (err instanceof AppError) throw err;
+      throw new AppError('File storage persistence failure', 500);
+    }
+  } else {
+    logger.error('[FileService] S3 storage backend is required in production environment but not configured.');
+    throw new AppError('File storage backend is not configured for production environment.', 500);
   }
 
   // 5. Store Metadata record in MongoDB with immediate storage rollback on failure
@@ -625,13 +655,20 @@ export const deleteFileFromStorage = async (key, filename) => {
     const targetFilename = typeof filename === 'string' ? filename : (typeof key === 'string' ? path.basename(key) : null);
     if (targetFilename) {
       await FileStorage.deleteOne({ filename: targetFilename });
-      await FileMetadata.deleteMany({
-        $or: [
-          { key },
-          { filename: targetFilename },
-          { url: `/api/files/access/${targetFilename}` }
-        ]
-      });
+      const metadataFilter = (typeof key === 'string' && key.trim())
+        ? {
+            $or: [
+              { key },
+              { url: `/api/files/access/${targetFilename}` }
+            ]
+          }
+        : {
+            $or: [
+              { filename: targetFilename },
+              { url: `/api/files/access/${targetFilename}` }
+            ]
+          };
+      await FileMetadata.deleteMany(metadataFilter);
       const categoryDir = typeof key === 'string' && key.includes('/') ? path.basename(key.split('/')[0]) : 'avatars';
       const safeTarget = path.basename(targetFilename);
       let localPath = null;

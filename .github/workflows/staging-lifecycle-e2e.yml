@@ -43,7 +43,7 @@ jobs:
       - name: Run staging browser lifecycle
         working-directory: server
         env:
-          STAGING_FRONTEND_URL: https://staging.d1fq6q7ihzuzlq.amplifyapp.com
+          STAGING_FRONTEND_URL: https://tenant-management-staging.pages.dev
           STAGING_API_BASE_URL: https://tenant-management-backend-staging.onrender.com/api
           E2E_ARTIFACT_DIR: artifacts/staging-lifecycle
           CI: "true"
