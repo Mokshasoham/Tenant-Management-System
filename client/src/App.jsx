@@ -273,6 +273,7 @@ function App() {
                 {/* Authentication - 100% Preserved & Untouched */}
                 <Route path="/login" element={<LoginPage />} />
                 <Route path="/register" element={<RegisterPage />} />
+                <Route path="/reset-password" element={<ResetPasswordPage />} />
                 <Route path="/reset-password/:token" element={<ResetPasswordPage />} />
                 <Route path="/verify-email/:token" element={<VerifyEmailPage />} />
                 <Route path="/activate-account/:token" element={<ActivateAccountPage />} />

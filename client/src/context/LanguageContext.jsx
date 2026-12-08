@@ -180,10 +180,20 @@ export function LanguageProvider({ children }) {
     const msg = typeof error === 'string' ? error : (error.response?.data?.message || error.message || '');
     const lower = msg.toLowerCase();
 
-    if (lower.includes('network') || lower.includes('connection')) return t('errors.networkError');
-    if (lower.includes('unauthorized') || lower.includes('not authorized') || lower.includes('token')) return t('errors.unauthorized');
+    // Preserve explicit rate-limit, reset-token, and service-availability messages verbatim
+    if (
+      lower.includes('too many') ||
+      lower.includes('password reset') ||
+      lower.includes('reset link') ||
+      lower.includes('token is invalid or has expired')
+    ) {
+      return msg;
+    }
+
+    if (lower.includes('network error') || lower.includes('failed to fetch') || lower.includes('econnrefused')) return t('errors.networkError');
+    if (lower.includes('unauthorized') || lower.includes('not authorized')) return t('errors.unauthorized');
     if (lower.includes('invalid credentials') || (lower.includes('password') && lower.includes('incorrect'))) return t('errors.invalidCredentials');
-    if (lower.includes('expired')) return t('errors.sessionExpired');
+    if (lower.includes('session expired') || lower.includes('jwt expired')) return t('errors.sessionExpired');
     if (lower.includes('required')) return t('errors.fieldRequired');
     if (lower.includes('not found')) return t('common.noData');
 

@@ -52,7 +52,10 @@ describe('TMS Authentication Rate Limiting & Account Enumeration Protection (Ste
     app.use(express.json());
 
     // Mount test routes using the real limiters
-    app.post('/api/auth/login', loginLimiter, (req, res) => res.status(200).json({ success: true }));
+    app.post('/api/auth/login', loginLimiter, (req, res) => {
+      const status = req.body?.simulateStatus || 200;
+      return res.status(status).json({ success: status < 400 });
+    });
     app.post('/api/auth/register', registrationLimiter, (req, res) => res.status(201).json({ success: true }));
     app.post('/api/auth/forgot-password', forgotPasswordLimiter, (req, res) => res.status(200).json({ success: true }));
     app.post('/api/auth/reset-password/:token', resetPasswordLimiter, (req, res) => res.status(200).json({ success: true }));
@@ -77,8 +80,12 @@ describe('TMS Authentication Rate Limiting & Account Enumeration Protection (Ste
 
   beforeEach(() => {
     jest.clearAllMocks();
-    // Reset rate limiter state for 127.0.0.1 between tests
-    if (typeof loginLimiter.resetKey === 'function') loginLimiter.resetKey('127.0.0.1');
+    // Reset rate limiter keys for 127.0.0.1 between tests
+    if (typeof loginLimiter.resetKey === 'function') {
+      loginLimiter.resetKey('127.0.0.1');
+      loginLimiter.resetKey('127.0.0.1:headers@example.com');
+      loginLimiter.resetKey('127.0.0.1:bruteforce@example.com');
+    }
     if (typeof registrationLimiter.resetKey === 'function') registrationLimiter.resetKey('127.0.0.1');
     if (typeof forgotPasswordLimiter.resetKey === 'function') forgotPasswordLimiter.resetKey('127.0.0.1');
     if (typeof resetPasswordLimiter.resetKey === 'function') resetPasswordLimiter.resetKey('127.0.0.1');
@@ -88,22 +95,22 @@ describe('TMS Authentication Rate Limiting & Account Enumeration Protection (Ste
   // Group 1: Rate Limiting Enforcement & HTTP 429 Responses
   // =========================================================================
   describe('1. Route-Specific Rate Limiters', () => {
-    it('1.1 should enforce login limit of 5 attempts and block the 6th with HTTP 429', async () => {
-      // First 5 attempts should succeed (200)
+    it('1.1 should enforce login limit of 5 failed attempts per account/IP and block the 6th with HTTP 429', async () => {
+      // First 5 failed attempts should reach handler (401) and NOT 429
       for (let i = 1; i <= 5; i++) {
         const res = await fetch(`${baseUrl}/api/auth/login`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: `test${i}@example.com`, password: 'password123' }),
+          body: JSON.stringify({ email: 'bruteforce@example.com', password: 'wrongpassword', simulateStatus: 401 }),
         });
-        expect(res.status).toBe(200);
+        expect(res.status).toBe(401);
       }
 
-      // 6th attempt must be rejected with 429
+      // 6th attempt for same account/IP must be rejected with 429
       const blockedRes = await fetch(`${baseUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: 'test6@example.com', password: 'password123' }),
+        body: JSON.stringify({ email: 'bruteforce@example.com', password: 'wrongpassword', simulateStatus: 401 }),
       });
 
       expect(blockedRes.status).toBe(429);
@@ -289,17 +296,17 @@ describe('TMS Authentication Rate Limiting & Account Enumeration Protection (Ste
       expect(JSON.stringify(payload1)).toEqual(JSON.stringify(payload2));
     });
 
-    it('2.4 should safely catch email dispatch errors, clean up token, and still return the generic 200 message', async () => {
+    it('2.4 should catch email dispatch errors, clean up token, and return HTTP 503 without silently claiming success', async () => {
       const mockUser = {
         email: 'mailer-fail@example.com',
         save: jest.fn().mockResolvedValue(true),
       };
       jest.spyOn(User, 'findOne').mockResolvedValue(mockUser);
-      mockSendEmail.mockRejectedValueOnce(new Error('SMTP connection reset'));
+      mockSendEmail.mockRejectedValueOnce(new Error('Resend API error'));
 
       const req = {
         body: { email: 'mailer-fail@example.com' },
-        get: jest.fn().mockReturnValue('localhost:5000'),
+        get: jest.fn().mockReturnValue('http://localhost:5173'),
       };
       const res = {
         status: jest.fn().mockReturnThis(),
@@ -308,11 +315,12 @@ describe('TMS Authentication Rate Limiting & Account Enumeration Protection (Ste
 
       await authController.forgotPassword(req, res);
 
-      // Returns the exact same 200 response to prevent error-based account enumeration
-      expect(res.status).toHaveBeenCalledWith(200);
+      // Delivery failures must NOT be silently reported as 200 success
+      expect(res.status).toHaveBeenCalledWith(503);
       expect(res.json).toHaveBeenCalledWith({
-        success: true,
-        message: GENERIC_MSG,
+        success: false,
+        code: 'EMAIL_DELIVERY_FAILED',
+        message: 'Unable to send password reset email right now. Please try again later.',
       });
 
       // Token and expiry must be cleared to prevent dangling active tokens

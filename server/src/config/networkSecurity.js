@@ -19,6 +19,119 @@ export const VERIFIED_PRODUCTION_ORIGINS = Object.freeze([
 ]);
 
 /**
+ * Verified staging web frontend origin.
+ * Deployed Cloudflare Pages staging application: https://tenant-management-staging.pages.dev
+ */
+export const VERIFIED_STAGING_ORIGINS = Object.freeze([
+  'https://tenant-management-staging.pages.dev',
+]);
+
+const normalizeHttpOrigin = (candidate) => {
+  if (!candidate || typeof candidate !== 'string') return '';
+  try {
+    const parsed = new URL(candidate.trim());
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      return '';
+    }
+    return parsed.origin.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+};
+
+const isLocalOrigin = (origin) =>
+  origin.startsWith('http://localhost:') ||
+  origin.startsWith('http://127.0.0.1:') ||
+  origin === 'http://localhost' ||
+  origin === 'http://127.0.0.1';
+
+/**
+ * Resolves a safe, non-spoofable frontend base URL for transactional email links
+ * (password reset, email verification) with strict staging/production isolation.
+ *
+ * @param {Object} [req] - Express request (optional)
+ * @param {Object} [options] - Optional overrides for environment testing
+ * @returns {string} Canonical frontend origin without trailing slash
+ */
+export function resolveFrontendBaseUrl(req = null, options = {}) {
+  const nodeEnv = (options.nodeEnv ?? process.env.NODE_ENV ?? config.NODE_ENV ?? '').toLowerCase();
+  const appEnv = (options.appEnv ?? process.env.APP_ENV ?? config.APP_ENV ?? nodeEnv).toLowerCase();
+  const isProduction = nodeEnv === 'production';
+  const isStaging = appEnv === 'staging';
+
+  const configuredOrigins = options.configuredOrigins !== undefined
+    ? options.configuredOrigins
+    : (process.env.CORS_ORIGIN !== undefined ? process.env.CORS_ORIGIN : config.CORS_ORIGIN);
+  const corsOrigins = parseConfiguredOrigins(configuredOrigins)
+    .map(normalizeHttpOrigin)
+    .filter(Boolean);
+
+  const rawFrontendEnv = options.frontendBaseUrl !== undefined
+    ? options.frontendBaseUrl
+    : (process.env.FRONTEND_BASE_URL || process.env.CLIENT_URL || '');
+  const explicitFrontend = normalizeHttpOrigin(rawFrontendEnv);
+  const requestOrigin = req && typeof req.get === 'function'
+    ? normalizeHttpOrigin(req.get('origin'))
+    : '';
+
+  if (isStaging) {
+    const isSafeStagingOrigin = (origin) =>
+      Boolean(origin) &&
+      !isLocalOrigin(origin) &&
+      !VERIFIED_PRODUCTION_ORIGINS.includes(origin);
+
+    if (isSafeStagingOrigin(explicitFrontend)) {
+      return explicitFrontend;
+    }
+
+    if (
+      isSafeStagingOrigin(requestOrigin) &&
+      (corsOrigins.includes(requestOrigin) || VERIFIED_STAGING_ORIGINS.includes(requestOrigin))
+    ) {
+      return requestOrigin;
+    }
+
+    const stagingCorsOrigin = corsOrigins.find(isSafeStagingOrigin);
+    if (stagingCorsOrigin) {
+      return stagingCorsOrigin;
+    }
+
+    return VERIFIED_STAGING_ORIGINS[0];
+  }
+
+  if (isProduction) {
+    if (explicitFrontend && !isLocalOrigin(explicitFrontend)) {
+      return explicitFrontend;
+    }
+
+    if (
+      requestOrigin &&
+      !isLocalOrigin(requestOrigin) &&
+      isOriginAllowed(requestOrigin, { nodeEnv, configuredOrigins })
+    ) {
+      return requestOrigin;
+    }
+
+    const prodCorsOrigin = corsOrigins.find((o) => !isLocalOrigin(o));
+    if (prodCorsOrigin) {
+      return prodCorsOrigin;
+    }
+
+    return VERIFIED_PRODUCTION_ORIGINS[0];
+  }
+
+  if (explicitFrontend) {
+    return explicitFrontend;
+  }
+
+  if (requestOrigin && isOriginAllowed(requestOrigin, { nodeEnv, configuredOrigins })) {
+    return requestOrigin;
+  }
+
+  return normalizeHttpOrigin(config.FRONTEND_BASE_URL || config.CLIENT_URL) || 'http://localhost:5173';
+}
+
+/**
  * Standard local development origins for client Vite / React development servers.
  */
 export const LOCAL_DEV_ORIGINS = Object.freeze([
@@ -227,4 +340,23 @@ export function parseTrustProxy(value, nodeEnv = process.env.NODE_ENV) {
   }
 
   throw new Error(`Invalid TRUST_PROXY configuration type: ${typeof value}. Expected non-negative integer, boolean false, or valid IP/CIDR string.`);
+}
+
+/**
+ * Resolves the Express `trust proxy` setting for the active process environment.
+ * Automatically configures single-hop trust ('1') on Render runtimes (`RENDER=true`) when
+ * TRUST_PROXY is unset, preventing proxy IP pooling without enabling unconditional `true` trust.
+ */
+export function resolveTrustProxySetting(env = process.env) {
+  const explicit = env?.TRUST_PROXY;
+  if (explicit !== undefined && explicit !== null && String(explicit).trim() !== '') {
+    return parseTrustProxy(explicit, env?.NODE_ENV);
+  }
+
+  if (String(env?.RENDER || '').trim().toLowerCase() === 'true') {
+    logger.info('[NetworkSecurity] TRUST_PROXY unset on Render runtime; automatically configuring single-hop proxy trust (1).');
+    return parseTrustProxy('1', env?.NODE_ENV);
+  }
+
+  return parseTrustProxy(explicit, env?.NODE_ENV);
 }

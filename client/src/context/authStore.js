@@ -1,6 +1,27 @@
 import { create } from 'zustand';
 import { authService } from '../services/api';
 
+const buildAuthError = (error, fallbackMessage) => {
+  const responseData = error?.data || error?.response?.data;
+  const detailedValidationMsg =
+    Array.isArray(responseData?.errors) && responseData.errors.length > 0
+      ? responseData.errors[0]?.message
+      : '';
+  const rawMsg =
+    error?.response?.data?.message ||
+    error?.message ||
+    (typeof error === 'string' ? error : fallbackMessage);
+  const errorMsg = rawMsg === 'Validation failed' && detailedValidationMsg
+    ? detailedValidationMsg
+    : rawMsg;
+  const authError = new Error(errorMsg);
+  authError.status = error?.status || error?.response?.status;
+  authError.data = responseData;
+  authError.code = authError.data?.code || error?.code;
+  authError.retryAfterSeconds = authError.data?.retryAfterSeconds;
+  return authError;
+};
+
 const useAuthStore = create((set) => ({
   user: null,
   token: null,
@@ -15,7 +36,11 @@ const useAuthStore = create((set) => ({
       
       if (resData?.requires2FA) {
         set({ isLoading: false });
-        return { requires2FA: true, userId: resData.userId };
+        return {
+          requires2FA: true,
+          challengeToken: resData.challengeToken,
+          userId: resData.userId,
+        };
       }
 
       const token = resData?.token || response?.token;
@@ -30,16 +55,16 @@ const useAuthStore = create((set) => ({
       set({ user, token, isLoading: false, error: null });
       return response;
     } catch (error) {
-      const errorMsg = error?.message || (typeof error === 'string' ? error : 'Login failed. Please try again.');
-      set({ error: errorMsg, isLoading: false });
-      throw new Error(errorMsg);
+      const authError = buildAuthError(error, 'Login failed. Please try again.');
+      set({ error: authError.message, isLoading: false });
+      throw authError;
     }
   },
 
-  verify2FALogin: async (userId, token) => {
+  verify2FALogin: async (challengeToken, token) => {
     set({ isLoading: true, error: null });
     try {
-      const response = await authService.verify2FALogin({ userId, token });
+      const response = await authService.verify2FALogin({ challengeToken, token });
       const resData = response?.data || response;
       const authToken = resData?.token || response?.token;
       const user = resData?.user || response?.user;
@@ -49,9 +74,9 @@ const useAuthStore = create((set) => ({
       set({ user, token: authToken, isLoading: false, error: null });
       return response;
     } catch (error) {
-      const errorMsg = error?.message || (typeof error === 'string' ? error : '2FA verification failed.');
-      set({ error: errorMsg, isLoading: false });
-      throw new Error(errorMsg);
+      const authError = buildAuthError(error, '2FA verification failed.');
+      set({ error: authError.message, isLoading: false });
+      throw authError;
     }
   },
 
@@ -184,9 +209,17 @@ const useAuthStore = create((set) => ({
       set({ isLoading: false });
       return response;
     } catch (error) {
-      const errorMsg = error.response?.data?.message || error.message || 'Failed to send reset email';
-      set({ error: errorMsg, isLoading: false });
-      throw new Error(errorMsg);
+      const authError = buildAuthError(error, 'Unable to process password reset request right now.');
+      set({ error: authError.message, isLoading: false });
+      throw authError;
+    }
+  },
+
+  validateResetToken: async (token) => {
+    try {
+      return await authService.validateResetToken(token);
+    } catch (error) {
+      throw buildAuthError(error, 'This password reset link is invalid or has expired.');
     }
   },
 
@@ -197,9 +230,9 @@ const useAuthStore = create((set) => ({
       set({ isLoading: false });
       return response;
     } catch (error) {
-      const errorMsg = error?.message || 'Failed to reset password';
-      set({ error: errorMsg, isLoading: false });
-      throw error;
+      const authError = buildAuthError(error, 'Failed to reset password');
+      set({ error: authError.message, isLoading: false });
+      throw authError;
     }
   },
 

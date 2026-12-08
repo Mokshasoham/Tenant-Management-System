@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { motion } from 'framer-motion';
 import GoogleSignInButton from '../components/GoogleSignInButton';
 import useAuthStore from '../context/authStore';
 import { useLanguage } from '../context/LanguageContext';
-import { Mail, Lock, Building2, ArrowRight, ShieldCheck, Sparkles, Check } from 'lucide-react';
+import { Mail, Lock, Building2, ArrowRight, ShieldCheck, Sparkles, Check, Clock } from 'lucide-react';
 import { Input } from '../components/PremiumUI';
 import PageTransition from '../components/PageTransition';
 import PublicNavbar from '../components/PublicNavbar';
@@ -13,19 +13,46 @@ import ForgotPasswordModal from '../components/ForgotPasswordModal';
 
 const LOGIN_BG_IMAGE = "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?q=80&w=2070&auto=format&fit=crop";
 
+const formatCountdown = (seconds) => {
+  const safeSec = Math.max(0, Number(seconds) || 0);
+  const mins = Math.floor(safeSec / 60);
+  const secs = safeSec % 60;
+  if (mins <= 0) return `${secs}s`;
+  return `${mins}m ${String(secs).padStart(2, '0')}s`;
+};
+
 export default function LoginPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { t, translateApiError } = useLanguage();
   const { register, handleSubmit, formState: { errors }, setValue } = useForm();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
+  const [retryCountdownSec, setRetryCountdownSec] = useState(0);
   const [isForgotModalOpen, setIsForgotModalOpen] = useState(false);
   const [requires2FA, setRequires2FA] = useState(false);
-  const [tempUserId, setTempUserId] = useState(null);
+  const [twoFactorChallenge, setTwoFactorChallenge] = useState(null);
   const [twoFactorToken, setTwoFactorToken] = useState('');
 
   const login = useAuthStore((state) => state.login);
   const verify2FALogin = useAuthStore((state) => state.verify2FALogin);
+
+  React.useEffect(() => {
+    if (searchParams.get('forgotPassword') === '1') {
+      setIsForgotModalOpen(true);
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('forgotPassword');
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
+  React.useEffect(() => {
+    if (retryCountdownSec <= 0) return undefined;
+    const timer = setInterval(() => {
+      setRetryCountdownSec((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [retryCountdownSec]);
 
   // Pre-warm backend on mount to eliminate cold-start delay
   React.useEffect(() => {
@@ -40,9 +67,19 @@ export default function LoginPage() {
 
     if (requires2FA) {
       try {
-        await verify2FALogin(tempUserId, twoFactorToken);
+        await verify2FALogin(twoFactorChallenge, twoFactorToken);
+        setRetryCountdownSec(0);
+        setTwoFactorChallenge(null);
         navigate('/dashboard');
       } catch (err) {
+        const status = err?.status || err?.response?.status;
+        if (status === 429) {
+          setRetryCountdownSec(Number(err?.retryAfterSeconds || err?.data?.retryAfterSeconds || 900));
+        } else if (status === 401 || err?.code === 'INVALID_OR_EXPIRED_2FA_CHALLENGE') {
+          setRequires2FA(false);
+          setTwoFactorChallenge(null);
+          setTwoFactorToken('');
+        }
         setError(err.message || 'Invalid 2FA token');
         setIsLoading(false);
       }
@@ -51,9 +88,10 @@ export default function LoginPage() {
 
     try {
       const res = await login(data.email, data.password);
+      setRetryCountdownSec(0);
       if (res?.requires2FA) {
         setRequires2FA(true);
-        setTempUserId(res.userId);
+        setTwoFactorChallenge(res.challengeToken || null);
         setIsLoading(false);
       } else {
         const loggedUser = res?.data?.user || JSON.parse(localStorage.getItem('user') || '{}');
@@ -64,8 +102,12 @@ export default function LoginPage() {
         }
       }
     } catch (err) {
+      const status = err?.status || err?.response?.status;
       let msg = err?.message || 'Login failed. Please try again.';
-      if (msg.includes('timeout of') || msg.includes('Network Error')) {
+      if (status === 429 || err?.code === 'RATE_LIMIT_EXCEEDED') {
+        const waitSec = Number(err?.retryAfterSeconds || err?.data?.retryAfterSeconds || 900);
+        setRetryCountdownSec(waitSec);
+      } else if (msg.includes('timeout of') || msg.includes('Network Error')) {
         msg = 'Cloud server was warming up. Please click Sign In again.';
       }
       setError(msg);
@@ -110,9 +152,25 @@ export default function LoginPage() {
                 <motion.div
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
-                  className="bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-300 px-4 py-3 rounded-2xl text-xs font-bold"
+                  role="alert"
+                  className="bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-300 px-4 py-3 rounded-2xl text-xs font-bold space-y-2"
                 >
-                  {translateApiError(error)}
+                  <div>{translateApiError(error)}</div>
+                  {retryCountdownSec > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-rose-500/20 text-[11px] font-semibold">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5" />
+                        Retry available in {formatCountdown(retryCountdownSec)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsForgotModalOpen(true)}
+                        className="underline font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                      >
+                        Reset password instead
+                      </button>
+                    </div>
+                  )}
                 </motion.div>
               )}
 

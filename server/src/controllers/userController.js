@@ -11,6 +11,8 @@ import { hashPassword } from '../utils/password.js';
 import logger from '../utils/logger.js';
 import { uploadFileBuffer } from '../services/fileService.js';
 import { disconnectUserSockets } from '../socket/socketEmitter.js';
+import { isValidEmailAddress } from '../services/emailProvider.js';
+import { hasEmailOrCanonicalCollision } from './authController.js';
 
 const resolveUserUrls = (user, req) => {
   if (!user) return user;
@@ -248,9 +250,13 @@ export const createUser = asyncHandler(async (req, res) => {
     }
   }
 
-  // Check if user already exists
-  const existingUser = await User.findOne({ email });
-  if (existingUser) {
+  const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  if (!normalizedEmail || !isValidEmailAddress(normalizedEmail)) {
+    throw new AppError('Please provide a valid email address', 400);
+  }
+
+  // Check if user already exists (exact email first, then canonical Gmail collision check)
+  if (await hasEmailOrCanonicalCollision(normalizedEmail)) {
     throw new AppError('User with this email already exists', 400);
   }
 
@@ -260,7 +266,7 @@ export const createUser = asyncHandler(async (req, res) => {
   const user = await User.create({
     firstName,
     lastName,
-    email,
+    email: normalizedEmail,
     password: hashedPassword,
     phone,
     role: role || 'user',
@@ -311,6 +317,19 @@ export const updateUser = asyncHandler(async (req, res) => {
     if (updateData.role && updateData.role !== targetUser.role) {
       throw new AppError('Forbidden: Only Super Administrators can alter user roles in updateUser', 403);
     }
+  }
+
+  // Validate email updates and reject exact or canonical Gmail collisions with other users
+  if (Object.prototype.hasOwnProperty.call(req.body, 'email') || updateData.email !== undefined) {
+    const normalizedEmail = typeof updateData.email === 'string' ? updateData.email.trim().toLowerCase() : '';
+    if (!normalizedEmail || !isValidEmailAddress(normalizedEmail)) {
+      throw new AppError('Please provide a valid email address', 400);
+    }
+    const targetId = targetUser._id || id;
+    if (await hasEmailOrCanonicalCollision(normalizedEmail, targetId)) {
+      throw new AppError('User with this email already exists', 400);
+    }
+    updateData.email = normalizedEmail;
   }
 
   const roleChanged = updateData.role && updateData.role !== targetUser.role;

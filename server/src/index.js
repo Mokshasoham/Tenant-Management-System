@@ -14,7 +14,7 @@ import fs from 'fs';
 import mongoose from 'mongoose';
 import connectDB, { sanitizeErrorMessage } from './config/database.js';
 import config from './config/config.js';
-import { corsOriginDelegate, parseTrustProxy } from './config/networkSecurity.js';
+import { corsOriginDelegate, parseTrustProxy, resolveTrustProxySetting } from './config/networkSecurity.js';
 import logger from './utils/logger.js';
 import { requestLogger, securityHeaders } from './middleware/common.js';
 import { errorHandler, notFoundHandler } from './utils/errorHandling.js';
@@ -84,7 +84,7 @@ import schedulerRegistry from './platform/scheduler/SchedulerRegistry.js';
 const app = express();
 
 // Reverse-Proxy Trust Configuration
-const trustProxySetting = parseTrustProxy(process.env.TRUST_PROXY, process.env.NODE_ENV);
+const trustProxySetting = resolveTrustProxySetting(process.env);
 app.set('trust proxy', trustProxySetting);
 
 // Server Startup Lifecycle Pipeline

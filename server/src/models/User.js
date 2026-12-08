@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { STANDARD_EMAIL_FORMAT_REGEX } from '../services/emailProvider.js';
 
 const userSchema = new mongoose.Schema(
   {
@@ -20,7 +21,7 @@ const userSchema = new mongoose.Schema(
       unique: true,
       lowercase: true,
       trim: true,
-      match: [/^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w{2,})+$/, 'Invalid email format'],
+      match: [STANDARD_EMAIL_FORMAT_REGEX, 'Invalid email format'],
     },
     password: {
       type: String,

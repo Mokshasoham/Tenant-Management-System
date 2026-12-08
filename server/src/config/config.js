@@ -40,8 +40,8 @@ const config = {
   
   // Resend API Configuration
   RESEND_API_KEY: process.env.RESEND_API_KEY,
-  EMAIL_FROM: process.env.EMAIL_FROM || 'onboarding@resend.dev',
-  EMAIL_REPLY_TO: process.env.EMAIL_REPLY_TO || 'support@yourdomain.com',
+  EMAIL_FROM: (process.env.EMAIL_FROM || '').trim(),
+  EMAIL_REPLY_TO: (process.env.EMAIL_REPLY_TO || '').trim(),
   
   // Logs
   LOG_LEVEL: process.env.LOG_LEVEL || 'debug',

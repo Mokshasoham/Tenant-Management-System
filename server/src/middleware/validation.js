@@ -15,6 +15,8 @@ export const validationMiddleware = (req, res, next) => {
   next();
 };
 
+const trimLowerEmail = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : value);
+
 export const validateUserRegistration = [
   body('firstName')
     .trim()
@@ -27,7 +29,7 @@ export const validateUserRegistration = [
   body('email')
     .trim()
     .isEmail().withMessage('Invalid email address')
-    .normalizeEmail(),
+    .customSanitizer(trimLowerEmail),
   body('password')
     .notEmpty().withMessage('Password is required')
     .isLength({ min: 8 }).withMessage('Password must be at least 8 characters')
@@ -43,7 +45,7 @@ export const validateUserLogin = [
   body('email')
     .trim()
     .isEmail().withMessage('Invalid email address')
-    .normalizeEmail(),
+    .customSanitizer(trimLowerEmail),
   body('password')
     .notEmpty().withMessage('Password is required'),
 ];
@@ -52,7 +54,7 @@ export const validateForgotPassword = [
   body('email')
     .trim()
     .isEmail().withMessage('Invalid email address')
-    .normalizeEmail(),
+    .customSanitizer(trimLowerEmail),
 ];
 
 export const validateResetPassword = [

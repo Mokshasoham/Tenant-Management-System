@@ -8,25 +8,52 @@ import { Resend } from 'resend';
 import { IEmailProvider, createDeliveryResult } from './IEmailProvider.js';
 import config from '../../../config/config.js';
 import logger from '../../../platform/logging/logger.js';
+import { validateEmailSenderConfig, maskEmailForLog } from '../../../services/emailProvider.js';
 
 const DEFAULT_TIMEOUT_MS = 15000; // 15s timeout for Resend API calls
 
 export class ResendProvider extends IEmailProvider {
   constructor(options = {}) {
     super('resend');
-    this.apiKey = options.apiKey || config.RESEND_API_KEY;
-    this.fromAddress = options.fromAddress || config.EMAIL_FROM || 'no-reply@tms-platform.com';
-    this.replyToAddress = options.replyToAddress || config.EMAIL_REPLY_TO;
+    this.hasCustomApiKey = options.apiKey !== undefined;
+    this.hasCustomFromAddress = options.fromAddress !== undefined;
+    this.hasCustomReplyTo = options.replyToAddress !== undefined;
+    this.apiKey = options.apiKey !== undefined
+      ? options.apiKey
+      : (process.env.RESEND_API_KEY !== undefined ? process.env.RESEND_API_KEY : config.RESEND_API_KEY);
+    this.fromAddress = options.fromAddress !== undefined
+      ? options.fromAddress
+      : (process.env.EMAIL_FROM !== undefined ? process.env.EMAIL_FROM : (config.EMAIL_FROM || ''));
+    this.replyToAddress = options.replyToAddress !== undefined
+      ? options.replyToAddress
+      : (process.env.EMAIL_REPLY_TO !== undefined ? process.env.EMAIL_REPLY_TO : (config.EMAIL_REPLY_TO || ''));
     this.timeoutMs = options.timeoutMs || DEFAULT_TIMEOUT_MS;
 
+    this.cachedApiKey = this.apiKey || null;
     this.client = this.apiKey ? new Resend(this.apiKey) : null;
+  }
+
+  getClient() {
+    const activeApiKey = this.hasCustomApiKey
+      ? this.apiKey
+      : (process.env.RESEND_API_KEY !== undefined ? process.env.RESEND_API_KEY : config.RESEND_API_KEY);
+    const trimmedKey = typeof activeApiKey === 'string' ? activeApiKey.trim() : '';
+    if (!trimmedKey) {
+      return { client: null, apiKey: '' };
+    }
+    if (!this.client || this.cachedApiKey !== trimmedKey) {
+      this.client = new Resend(trimmedKey);
+      this.cachedApiKey = trimmedKey;
+    }
+    return { client: this.client, apiKey: trimmedKey };
   }
 
   async send(options = {}) {
     const startTime = Date.now();
     const { to, subject, html, text, attachments = [], metadata = {} } = options;
 
-    if (!this.client || !this.apiKey) {
+    const { client, apiKey } = this.getClient();
+    if (!client || !apiKey) {
       return createDeliveryResult({
         success: false,
         provider: this.name,
@@ -38,13 +65,39 @@ export class ResendProvider extends IEmailProvider {
       });
     }
 
+    const fromValue = this.hasCustomFromAddress
+      ? this.fromAddress
+      : (process.env.EMAIL_FROM !== undefined ? process.env.EMAIL_FROM : (config.EMAIL_FROM || ''));
+    const replyToValue = this.hasCustomReplyTo
+      ? this.replyToAddress
+      : (process.env.EMAIL_REPLY_TO !== undefined ? process.env.EMAIL_REPLY_TO : (config.EMAIL_REPLY_TO || ''));
+
+    const senderCheck = validateEmailSenderConfig({
+      from: fromValue,
+      replyTo: replyToValue,
+      nodeEnv: process.env.NODE_ENV,
+      appEnv: process.env.APP_ENV,
+    });
+    if (!senderCheck.valid) {
+      return createDeliveryResult({
+        success: false,
+        provider: this.name,
+        latencyMs: Date.now() - startTime,
+        error: {
+          code: senderCheck.code,
+          message: senderCheck.reason
+        }
+      });
+    }
+
     const recipientArr = Array.isArray(to) ? to : [to];
+    const maskedRecipients = recipientArr.map(maskEmailForLog).join(', ');
 
     const payload = {
-      from: `TMS Platform <${this.fromAddress}>`,
+      from: senderCheck.fromHeader,
       to: recipientArr,
       subject,
-      ...(this.replyToAddress && { replyTo: this.replyToAddress }),
+      ...(senderCheck.replyTo && { replyTo: senderCheck.replyTo }),
       ...(html && { html }),
       ...(text && { text }),
       ...(attachments.length > 0 && { attachments }),
@@ -54,7 +107,7 @@ export class ResendProvider extends IEmailProvider {
       }
     };
 
-    logger.info(`[ResendProvider] Sending email to ${recipientArr.join(', ')}`, {
+    logger.info(`[ResendProvider] Sending email to ${maskedRecipients}`, {
       subject,
       attachmentCount: attachments.length,
       correlationId: metadata.correlationId || metadata.reminderId || null
@@ -69,7 +122,7 @@ export class ResendProvider extends IEmailProvider {
       });
 
       const response = await Promise.race([
-        this.client.emails.send(payload),
+        client.emails.send(payload),
         timeoutPromise
       ]);
 
@@ -77,20 +130,33 @@ export class ResendProvider extends IEmailProvider {
 
       const latencyMs = Date.now() - startTime;
 
-      if (response.error) {
-        logger.error(`[ResendProvider] Resend API error sending to ${recipientArr.join(', ')}:`, response.error.message);
+      if (!response || response.error) {
+        const apiErr = response?.error || {};
+        logger.error(`[ResendProvider] Resend API error sending to ${maskedRecipients}:`, apiErr.message || 'Unknown error');
         return createDeliveryResult({
           success: false,
           provider: this.name,
           latencyMs,
           error: {
-            code: response.error.name || 'RESEND_API_ERROR',
-            message: response.error.message || 'Resend delivery failed'
+            code: apiErr.name || 'RESEND_API_ERROR',
+            message: apiErr.message || 'Resend delivery failed'
           }
         });
       }
 
       const messageId = response.data?.id;
+      if (!messageId) {
+        logger.error(`[ResendProvider] Missing Resend delivery message ID sending to ${maskedRecipients}`);
+        return createDeliveryResult({
+          success: false,
+          provider: this.name,
+          latencyMs,
+          error: {
+            code: 'RESEND_INVALID_RESPONSE',
+            message: 'Resend SDK did not return a delivery message ID.'
+          }
+        });
+      }
       logger.info(`[ResendProvider] Successfully sent email via Resend. ID: ${messageId} (${latencyMs}ms)`);
 
       return createDeliveryResult({
@@ -104,7 +170,7 @@ export class ResendProvider extends IEmailProvider {
       if (timeoutId) clearTimeout(timeoutId);
       const latencyMs = Date.now() - startTime;
       const isTimeout = err.message?.includes('timed out');
-      logger.error(`[ResendProvider] Delivery failed to ${recipientArr.join(', ')}:`, err.message);
+      logger.error(`[ResendProvider] Delivery failed to ${maskedRecipients}:`, err.message);
 
       return createDeliveryResult({
         success: false,
