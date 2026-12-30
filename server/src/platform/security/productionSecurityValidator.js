@@ -127,6 +127,9 @@ export const validateProductionSecurityConfig = () => {
   if (!resendApiKey) {
     errors.push('RESEND_API_KEY: Environment variable is missing in production. Transactional email delivery requires an active provider key.');
   }
+  if ((process.env.RESEND_ALLOW_SANDBOX_SENDER || '').trim().toLowerCase() === 'true') {
+    errors.push('RESEND_ALLOW_SANDBOX_SENDER: Resend sandbox sender mode is strictly forbidden in production.');
+  }
 
   // 7. Persistent Private Storage Validation in Production
   if (process.env.STORAGE_ALLOW_LOCAL === 'true') {

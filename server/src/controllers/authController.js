@@ -12,7 +12,7 @@ import crypto from 'crypto';
 import mongoose from 'mongoose';
 import path from 'path';
 import sendEmail from '../utils/sendEmail.js';
-import { isEmailDeliveryConfigured, maskEmailForLog, buildCanonicalGmailFilter } from '../services/emailProvider.js';
+import { isEmailDeliveryConfigured, validateSandboxRecipientPolicy, maskEmailForLog, buildCanonicalGmailFilter } from '../services/emailProvider.js';
 import { resolveFrontendBaseUrl } from '../config/networkSecurity.js';
 import {
   resetLoginRateLimits,
@@ -715,6 +715,22 @@ export const forgotPassword = asyncHandler(async (req, res) => {
     return res.status(200).json(genericResponse);
   }
 
+  // 2b) In staging sandbox mode, return identical generic 200 for non-approved recipients
+  // before generating a reset token or calling Resend to eliminate account enumeration.
+  const recipientPolicy = validateSandboxRecipientPolicy(user.email);
+  if (!recipientPolicy.allowed) {
+    if (user.passwordResetToken !== undefined || user.passwordResetExpires !== undefined) {
+      user.passwordResetToken = undefined;
+      user.passwordResetExpires = undefined;
+      await user.save({ validateBeforeSave: false }).catch(() => {});
+    }
+    logger.warn(`[Auth] Password reset suppressed by staging sandbox recipient policy for ${maskEmailForLog(user.email)}`, {
+      code: recipientPolicy.code,
+      role: user.role || 'unknown',
+    });
+    return res.status(200).json(genericResponse);
+  }
+
   // 3) Generate cryptographically random token and store SHA-256 hash only
   const resetToken = crypto.randomBytes(32).toString('hex');
   user.passwordResetToken = crypto
@@ -759,6 +775,10 @@ export const forgotPassword = asyncHandler(async (req, res) => {
     user.passwordResetToken = undefined;
     user.passwordResetExpires = undefined;
     await user.save({ validateBeforeSave: false }).catch(() => {});
+
+    if (err?.code === 'EMAIL_SANDBOX_RECIPIENT_RESTRICTED') {
+      return res.status(200).json(genericResponse);
+    }
 
     return res.status(503).json({
       success: false,

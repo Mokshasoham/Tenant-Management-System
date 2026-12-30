@@ -1,5 +1,5 @@
 import logger from '../utils/logger.js';
-import { sendEmailMessage } from './emailProvider.js';
+import { sendEmailMessage, maskEmailForLog } from './emailProvider.js';
 import config from '../config/config.js';
 
 /**
@@ -14,7 +14,7 @@ export const sendEmail = async ({ to, subject, html, attachments = [] }) => {
   try {
     return await sendEmailMessage({ to, subject, html, attachments });
   } catch (error) {
-    logger.error(`Failed to send email to ${to}: ${error.message}`);
+    logger.error(`Failed to send email to ${maskEmailForLog(to)}: ${error.message}`);
     return null;
   }
 };

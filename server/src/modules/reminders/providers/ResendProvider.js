@@ -8,7 +8,7 @@ import { Resend } from 'resend';
 import { IEmailProvider, createDeliveryResult } from './IEmailProvider.js';
 import config from '../../../config/config.js';
 import logger from '../../../platform/logging/logger.js';
-import { validateEmailSenderConfig, maskEmailForLog } from '../../../services/emailProvider.js';
+import { validateEmailSenderConfig, validateSandboxRecipientPolicy, maskEmailForLog } from '../../../services/emailProvider.js';
 
 const DEFAULT_TIMEOUT_MS = 15000; // 15s timeout for Resend API calls
 
@@ -90,12 +90,33 @@ export class ResendProvider extends IEmailProvider {
       });
     }
 
+    const recipientCheck = validateSandboxRecipientPolicy(to, {
+      from: fromValue,
+      nodeEnv: process.env.NODE_ENV,
+      appEnv: process.env.APP_ENV,
+    });
+    if (!recipientCheck.allowed) {
+      logger.warn(`[ResendProvider] Blocked outbound email to ${maskEmailForLog(to)} [${recipientCheck.code}]`);
+      return createDeliveryResult({
+        success: false,
+        provider: this.name,
+        latencyMs: Date.now() - startTime,
+        error: {
+          code: recipientCheck.code,
+          message: recipientCheck.reason
+        }
+      });
+    }
+
     const recipientArr = Array.isArray(to) ? to : [to];
-    const maskedRecipients = recipientArr.map(maskEmailForLog).join(', ');
+    const outboundRecipients = recipientCheck.sandboxMode && recipientCheck.normalizedRecipients?.length
+      ? recipientCheck.normalizedRecipients
+      : recipientArr;
+    const maskedRecipients = maskEmailForLog(outboundRecipients);
 
     const payload = {
       from: senderCheck.fromHeader,
-      to: recipientArr,
+      to: outboundRecipients,
       subject,
       ...(senderCheck.replyTo && { replyTo: senderCheck.replyTo }),
       ...(html && { html }),
@@ -192,10 +213,34 @@ export class ResendProvider extends IEmailProvider {
         message: 'RESEND_API_KEY configuration is missing.'
       };
     }
+
+    const fromValue = this.hasCustomFromAddress
+      ? this.fromAddress
+      : (process.env.EMAIL_FROM !== undefined ? process.env.EMAIL_FROM : (config.EMAIL_FROM || ''));
+    const replyToValue = this.hasCustomReplyTo
+      ? this.replyToAddress
+      : (process.env.EMAIL_REPLY_TO !== undefined ? process.env.EMAIL_REPLY_TO : (config.EMAIL_REPLY_TO || ''));
+
+    const senderCheck = validateEmailSenderConfig({
+      from: fromValue,
+      replyTo: replyToValue,
+      nodeEnv: process.env.NODE_ENV,
+      appEnv: process.env.APP_ENV,
+    });
+    if (!senderCheck.valid) {
+      return {
+        ready: false,
+        provider: this.name,
+        message: senderCheck.reason,
+      };
+    }
+
     return {
       ready: true,
       provider: this.name,
-      message: 'Resend API key is configured.'
+      message: senderCheck.sandboxMode
+        ? 'Resend API configured in staging sandbox mode with recipient allowlist.'
+        : 'Resend API key and verified sender are configured.',
     };
   }
 }

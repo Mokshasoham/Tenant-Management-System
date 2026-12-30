@@ -6,6 +6,8 @@
 
 import { compileTemplate, generatePreview } from '../templates/templateCompiler.js';
 import { getEmailProvider, verifyActiveProvider } from '../providers/emailProviderFactory.js';
+import { createDeliveryResult } from '../providers/IEmailProvider.js';
+import { validateSandboxRecipientPolicy, maskEmailForLog } from '../../../services/emailProvider.js';
 import logger from '../../../platform/logging/logger.js';
 
 export class ReminderEmailService {
@@ -49,6 +51,26 @@ export class ReminderEmailService {
 
     // 2. Resolve Provider Driver
     const driver = getEmailProvider(providerName);
+
+    // 2b. Enforce staging sandbox recipient allowlist before any reminder driver executes
+    const recipientCheck = validateSandboxRecipientPolicy(recipientEmail, {
+      nodeEnv: process.env.NODE_ENV,
+      appEnv: process.env.APP_ENV,
+    });
+    if (!recipientCheck.allowed) {
+      logger.warn(
+        `[ReminderEmailService] Blocked reminder email via '${driver.name || providerName || 'active'}' to ${maskEmailForLog(recipientEmail)} [${recipientCheck.code}]`
+      );
+      return createDeliveryResult({
+        success: false,
+        provider: driver.name || providerName || 'unknown',
+        latencyMs: 0,
+        error: {
+          code: recipientCheck.code,
+          message: recipientCheck.reason,
+        },
+      });
+    }
 
     // 3. Dispatch Email
     const result = await driver.send({

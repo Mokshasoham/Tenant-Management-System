@@ -34,12 +34,20 @@ jest.unstable_mockModule('resend', () => ({
 const {
   sendEmailMessage,
   validateEmailSenderConfig,
+  validateSandboxRecipientPolicy,
+  getStagingResendSandboxState,
+  isEmailDeliveryConfigured,
   getEmailServiceHealth,
   resetResendClient,
   canonicalizeGmailAddress,
   isValidEmailAddress,
 } = await import('../../src/services/emailProvider.js');
+const { validateProductionSecurityConfig } = await import('../../src/platform/security/productionSecurityValidator.js');
 const { ResendProvider } = await import('../../src/modules/reminders/providers/ResendProvider.js');
+const { SmtpProvider } = await import('../../src/modules/reminders/providers/SmtpProvider.js');
+const { SimulatedEmailProvider } = await import('../../src/modules/reminders/providers/SimulatedEmailProvider.js');
+const { default: reminderEmailService } = await import('../../src/modules/reminders/services/reminderEmailService.js');
+const { sendPaymentReceiptEmail } = await import('../../src/services/emailService.js');
 const { resolveFrontendBaseUrl, parseTrustProxy, resolveTrustProxySetting } = await import('../../src/config/networkSecurity.js');
 const { comparePassword, hashPassword } = await import('../../src/utils/password.js');
 const { generateToken, verifyToken, generateTwoFactorChallengeToken, verifyTwoFactorChallengeToken } = await import('../../src/utils/jwt.js');
@@ -390,6 +398,12 @@ describe('Password Reset, Resend Delivery & Login Rate Limiting Suite', () => {
       '203.0.113.60',
       '203.0.113.61',
       '203.0.113.62',
+      '203.0.113.63',
+      '203.0.113.64',
+      '203.0.113.65',
+      '203.0.113.66',
+      '203.0.113.67',
+      '203.0.113.68',
       normalizeClientIp('2001:db8:abcd:0012::1'),
     ];
     for (const ip of testIps) {
@@ -1954,6 +1968,494 @@ describe('Password Reset, Resend Delivery & Login Rate Limiting Suite', () => {
       });
       expect(baseReg.status).toBe(201);
       expect(canonicalizeGmailAddress('Ops.Lead+alerts@Company.Org')).toBe('ops.lead+alerts@company.org');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Group 7: Staging-Only Resend Sandbox Testing Mode
+  // -------------------------------------------------------------------------
+  describe('7. Staging-Only Resend Sandbox Testing Mode', () => {
+    it('accepts onboarding@resend.dev and completes reset lifecycle only in explicitly enabled staging for the approved recipient', async () => {
+      process.env.NODE_ENV = 'production';
+      process.env.APP_ENV = 'staging';
+      process.env.RESEND_API_KEY = 're_test_sandbox_staging_secret_value';
+      process.env.EMAIL_FROM = 'onboarding@resend.dev';
+      process.env.RESEND_ALLOW_SANDBOX_SENDER = 'true';
+      process.env.RESEND_TEST_RECIPIENT_EMAIL = '  Admin.Team@Gmail.com  ';
+      process.env.FRONTEND_BASE_URL = 'https://tenant-management-staging.pages.dev';
+
+      const sandboxState = getStagingResendSandboxState();
+      expect(sandboxState.enabled).toBe(true);
+      expect(sandboxState.valid).toBe(true);
+      expect(sandboxState.approvedRecipient).toBe('admin.team@gmail.com');
+
+      const senderCheck = validateEmailSenderConfig();
+      expect(senderCheck.valid).toBe(true);
+      expect(senderCheck.sandboxMode).toBe(true);
+      expect(senderCheck.fromHeader).toBe('TMS Platform <onboarding@resend.dev>');
+
+      const health = getEmailServiceHealth();
+      expect(health.status).toBe('UP');
+      expect(health.senderConfigured).toBe(true);
+      expect(health.sandboxMode).toBe(true);
+      expect(JSON.stringify(health)).not.toContain('admin.team@gmail.com');
+
+      mockResendSend.mockResolvedValueOnce({ data: { id: 're_sandbox_ok_1' }, error: null });
+      const forgotRes = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.63' },
+        body: JSON.stringify({ email: 'admin.team@gmail.com' }),
+      });
+      expect(forgotRes.status).toBe(200);
+      expect(mockResendSend).toHaveBeenCalledTimes(1);
+
+      const sentPayload = mockResendSend.mock.calls[0][0];
+      expect(sentPayload.from).toBe('TMS Platform <onboarding@resend.dev>');
+      expect(sentPayload.to).toEqual(['admin.team@gmail.com']);
+      const tokenMatch = sentPayload.text.match(/https:\/\/tenant-management-staging\.pages\.dev\/reset-password\/([a-f0-9]{64})/);
+      expect(tokenMatch).not.toBeNull();
+      const rawToken = tokenMatch[1];
+
+      const resetRes = await fetch(`${baseUrl}/api/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.63' },
+        body: JSON.stringify({ token: rawToken, password: 'SandboxResetPass@123' }),
+      });
+      expect(resetRes.status).toBe(200);
+
+      // Token cannot be reused and session version incremented
+      const replayRes = await fetch(`${baseUrl}/api/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.63' },
+        body: JSON.stringify({ token: rawToken, password: 'SandboxResetPass@456' }),
+      });
+      expect(replayRes.status).toBe(400);
+
+      const updatedAdmin = inMemoryUsers.find((u) => u.email === 'admin.team@gmail.com');
+      expect(updatedAdmin.tokenVersion).toBe(1);
+
+      // ResendProvider also honors enabled sandbox mode for exact approved recipient
+      mockResendSend.mockResolvedValueOnce({ data: { id: 're_sandbox_provider_1' }, error: null });
+      const provider = new ResendProvider({
+        apiKey: 're_test_sandbox_staging_secret_value',
+        fromAddress: 'TMS Staging <onboarding@resend.dev>',
+      });
+      const providerOk = await provider.send({
+        to: 'ADMIN.TEAM@GMAIL.COM',
+        subject: 'Staging Sandbox Test',
+        text: 'Hello',
+      });
+      expect(providerOk.success).toBe(true);
+      expect(providerOk.providerMessageId).toBe('re_sandbox_provider_1');
+
+      const capturedLogs = [
+        ...consoleLogSpy.mock.calls.flat(),
+        ...consoleWarnSpy.mock.calls.flat(),
+        ...consoleErrorSpy.mock.calls.flat(),
+      ].join('\n');
+      expect(capturedLogs).not.toContain('re_test_sandbox_staging_secret_value');
+      expect(capturedLogs).not.toContain(rawToken);
+      expect(capturedLogs).not.toContain('admin.team@gmail.com');
+    });
+
+    it('rejects onboarding@resend.dev when RESEND_ALLOW_SANDBOX_SENDER is disabled or non-true', async () => {
+      process.env.NODE_ENV = 'production';
+      process.env.APP_ENV = 'staging';
+      process.env.RESEND_API_KEY = 're_test_key_staging';
+      process.env.EMAIL_FROM = 'onboarding@resend.dev';
+      process.env.RESEND_TEST_RECIPIENT_EMAIL = 'admin.team@gmail.com';
+
+      for (const flagValue of [undefined, '', 'false', '1', 'yes']) {
+        if (flagValue === undefined) {
+          delete process.env.RESEND_ALLOW_SANDBOX_SENDER;
+        } else {
+          process.env.RESEND_ALLOW_SANDBOX_SENDER = flagValue;
+        }
+
+        const senderCheck = validateEmailSenderConfig();
+        expect(senderCheck.valid).toBe(false);
+        expect(senderCheck.code).toBe('EMAIL_SENDER_UNVERIFIED');
+
+        await expect(
+          sendEmailMessage({ to: 'admin.team@gmail.com', subject: 'Reset', text: 'Body' })
+        ).rejects.toMatchObject({ code: 'EMAIL_SENDER_UNVERIFIED' });
+
+        const provider = new ResendProvider();
+        const result = await provider.send({
+          to: 'admin.team@gmail.com',
+          subject: 'Reminder',
+          text: 'Body',
+        });
+        expect(result.success).toBe(false);
+        expect(result.error.code).toBe('EMAIL_SENDER_UNVERIFIED');
+      }
+
+      const forgotBlocked = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.64' },
+        body: JSON.stringify({ email: 'admin.team@gmail.com' }),
+      });
+      expect(forgotBlocked.status).toBe(503);
+      expect(mockResendSend).not.toHaveBeenCalled();
+    });
+
+    it('rejects sandbox mode in production and uncertain/non-staging environments regardless of flags', async () => {
+      process.env.RESEND_API_KEY = 're_prod_secret_key';
+      process.env.EMAIL_FROM = 'onboarding@resend.dev';
+      process.env.RESEND_ALLOW_SANDBOX_SENDER = 'true';
+      process.env.RESEND_TEST_RECIPIENT_EMAIL = 'admin.team@gmail.com';
+
+      const nonStagingCombos = [
+        { NODE_ENV: 'production', APP_ENV: 'production' },
+        { NODE_ENV: 'production', APP_ENV: undefined },
+        { NODE_ENV: 'staging', APP_ENV: undefined },
+        { NODE_ENV: 'development', APP_ENV: 'development' },
+        { NODE_ENV: 'test', APP_ENV: '' },
+      ];
+
+      for (const combo of nonStagingCombos) {
+        process.env.NODE_ENV = combo.NODE_ENV;
+        if (combo.APP_ENV === undefined) {
+          delete process.env.APP_ENV;
+        } else {
+          process.env.APP_ENV = combo.APP_ENV;
+        }
+
+        expect(getStagingResendSandboxState().enabled).toBe(false);
+        expect(validateEmailSenderConfig().valid).toBe(false);
+        expect(validateEmailSenderConfig().code).toBe('EMAIL_SENDER_UNVERIFIED');
+
+        await expect(
+          sendEmailMessage({ to: 'admin.team@gmail.com', subject: 'Test', text: 'Body' })
+        ).rejects.toMatchObject({ code: 'EMAIL_SENDER_UNVERIFIED' });
+      }
+
+      // Even with APP_ENV=staging, arbitrary non-onboarding @resend.dev sender MUST fail
+      process.env.NODE_ENV = 'production';
+      process.env.APP_ENV = 'staging';
+      process.env.EMAIL_FROM = 'someone@resend.dev';
+      expect(validateEmailSenderConfig().valid).toBe(false);
+      expect(validateEmailSenderConfig().code).toBe('EMAIL_SENDER_UNVERIFIED');
+
+      // Production startup validator MUST fail if RESEND_ALLOW_SANDBOX_SENDER=true
+      process.env.NODE_ENV = 'production';
+      process.env.APP_ENV = 'production';
+      process.env.JWT_SECRET = 'a_very_strong_production_jwt_secret_value_12345';
+      process.env.PROPERTY_QR_PEPPER = 'a_very_strong_property_qr_pepper_at_least_32_chars';
+      process.env.AWS_S3_BUCKET_NAME = 'tms-prod-bucket';
+      process.env.AWS_ACCESS_KEY_ID = 'AKIAEXAMPLE';
+      process.env.AWS_SECRET_ACCESS_KEY = 'secret_example';
+      expect(() => validateProductionSecurityConfig()).toThrow(/RESEND_ALLOW_SANDBOX_SENDER/i);
+      expect(mockResendSend).not.toHaveBeenCalled();
+    });
+
+    it('rejects non-approved and malformed recipients before calling Resend and prevents forgot-password account enumeration', async () => {
+      process.env.NODE_ENV = 'production';
+      process.env.APP_ENV = 'staging';
+      process.env.RESEND_API_KEY = 're_test_sandbox_staging_secret_value';
+      process.env.EMAIL_FROM = 'onboarding@resend.dev';
+      process.env.RESEND_ALLOW_SANDBOX_SENDER = 'true';
+      process.env.RESEND_TEST_RECIPIENT_EMAIL = 'admin.team@gmail.com';
+      process.env.FRONTEND_BASE_URL = 'https://tenant-management-staging.pages.dev';
+
+      // Legitimate display-name wrapper around exact approved email normalizes to bare email
+      expect(validateSandboxRecipientPolicy('Sam Admin <ADMIN.TEAM@GMAIL.COM>')).toMatchObject({
+        allowed: true,
+        sandboxMode: true,
+        normalizedRecipients: ['admin.team@gmail.com'],
+      });
+
+      const disallowedRecipients = [
+        'tenant.user@staging-tms.org',
+        'adminteam@gmail.com',
+        'admin.team+tag@gmail.com',
+        'admin.team@gmail.com, evil@attacker.com',
+        'admin.team@gmail.com; evil@attacker.com',
+        'evil@attacker.com <admin.team@gmail.com>',
+        '"evil@attacker.com" <admin.team@gmail.com>',
+        '<admin.team@gmail.com> <evil@attacker.com>',
+        '<admin.team@gmail.com> evil@attacker.com',
+        'admin.team@gmail.com<evil@attacker.com>',
+        'admin.team@gmail.com\r\nBcc: evil@attacker.com',
+        'Admin <admin.team@gmail.com>\nBcc: evil@attacker.com',
+        ['admin.team@gmail.com', 'evil@attacker.com'],
+        [],
+        '',
+        null,
+        { email: 'admin.team@gmail.com' },
+      ];
+
+      for (const target of disallowedRecipients) {
+        expect(validateSandboxRecipientPolicy(target).allowed).toBe(false);
+        await expect(
+          sendEmailMessage({ to: target, subject: 'Reset', text: 'Body' })
+        ).rejects.toMatchObject({ code: 'EMAIL_SANDBOX_RECIPIENT_RESTRICTED' });
+
+        const provider = new ResendProvider();
+        const providerBlocked = await provider.send({
+          to: target,
+          subject: 'Reminder',
+          text: 'Body',
+        });
+        expect(providerBlocked.success).toBe(false);
+        expect(providerBlocked.error.code).toBe('EMAIL_SANDBOX_RECIPIENT_RESTRICTED');
+      }
+
+      // Pre-populate a stale reset token on registered non-approved user to verify cleanup
+      const tenantRecord = inMemoryUsers.find((u) => u.email === 'tenant.user@staging-tms.org');
+      tenantRecord.passwordResetToken = 'stale_hashed_reset_token';
+      tenantRecord.passwordResetExpires = Date.now() + 60_000;
+
+      // Compare HTTP forgot-password responses between unregistered and registered-but-unapproved emails
+      const unknownRes = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.65' },
+        body: JSON.stringify({ email: 'does.not.exist@unregistered-tms.org' }),
+      });
+      const unknownBody = await unknownRes.json();
+
+      const unapprovedRes = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.65' },
+        body: JSON.stringify({ email: 'tenant.user@staging-tms.org' }),
+      });
+      const unapprovedBody = await unapprovedRes.json();
+
+      expect(unknownRes.status).toBe(200);
+      expect(unapprovedRes.status).toBe(200);
+      expect(unapprovedBody).toEqual(unknownBody);
+      expect(mockResendSend).not.toHaveBeenCalled();
+
+      expect(tenantRecord.passwordResetToken).toBeUndefined();
+      expect(tenantRecord.passwordResetExpires).toBeUndefined();
+
+      // Ensure forgot-password rate limiting still enforces quota identically across blocked requests
+      const rateProbeRes = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.65' },
+        body: JSON.stringify({ email: 'manager.user@staging-tms.org' }),
+      });
+      expect(rateProbeRes.status).toBe(200);
+      const ratelimitedRes = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.65' },
+        body: JSON.stringify({ email: 'tenant.user@staging-tms.org' }),
+      });
+      expect(ratelimitedRes.status).toBe(429);
+
+      const capturedLogs = [
+        ...consoleLogSpy.mock.calls.flat(),
+        ...consoleWarnSpy.mock.calls.flat(),
+        ...consoleErrorSpy.mock.calls.flat(),
+      ].join('\n');
+      expect(capturedLogs).toContain('EMAIL_SANDBOX_RECIPIENT_RESTRICTED');
+      expect(capturedLogs).not.toContain('tenant.user@staging-tms.org');
+      expect(capturedLogs).not.toContain('admin.team@gmail.com');
+      expect(capturedLogs).not.toContain('evil@attacker.com');
+      expect(capturedLogs).not.toContain('re_test_sandbox_staging_secret_value');
+    });
+
+    it('enforces sandbox recipient allowlist across verification, activation, reminders, SMTP/simulated drivers, and billing emails', async () => {
+      process.env.NODE_ENV = 'production';
+      process.env.APP_ENV = 'staging';
+      process.env.RESEND_API_KEY = 're_test_sandbox_staging_secret_value';
+      process.env.EMAIL_FROM = 'onboarding@resend.dev';
+      process.env.RESEND_ALLOW_SANDBOX_SENDER = 'true';
+      process.env.RESEND_TEST_RECIPIENT_EMAIL = 'admin.team@gmail.com';
+      process.env.FRONTEND_BASE_URL = 'https://tenant-management-staging.pages.dev';
+
+      // 1) Registration email verification blocked for non-approved user
+      const blockedRegRes = await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.66' },
+        body: JSON.stringify({
+          firstName: 'Unapproved',
+          lastName: 'User',
+          email: 'unapproved.verify@staging-tms.org',
+          password: 'VerifyPass@123',
+          role: 'tenant',
+        }),
+      });
+      expect(blockedRegRes.status).toBe(201);
+      expect((await blockedRegRes.json()).message).toMatch(/could not be sent/i);
+      expect(mockResendSend).not.toHaveBeenCalled();
+
+      process.env.RESEND_TEST_RECIPIENT_EMAIL = 'approved.verify@staging-tms.org';
+      mockResendSend.mockResolvedValueOnce({ data: { id: 're_verify_ok_1' }, error: null });
+      const okRegRes = await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.67' },
+        body: JSON.stringify({
+          firstName: 'Approved',
+          lastName: 'User',
+          email: 'approved.verify@staging-tms.org',
+          password: 'VerifyPass@123',
+          role: 'tenant',
+        }),
+      });
+      expect(okRegRes.status).toBe(201);
+      expect((await okRegRes.json()).message).toMatch(/check your email to verify/i);
+      expect(mockResendSend).toHaveBeenCalledTimes(1);
+      expect(mockResendSend.mock.calls[0][0].to).toEqual(['approved.verify@staging-tms.org']);
+
+      // 2) Technician activation blocked for non-approved user, permitted only for approved recipient
+      process.env.RESEND_TEST_RECIPIENT_EMAIL = 'approved.tech@staging-tms.org';
+      const blockedTech = await technicianService.createTechnician(
+        {
+          firstName: 'Blocked',
+          lastName: 'Tech',
+          email: 'blocked.tech@staging-tms.org',
+          employeeId: 'EMP-SBX-1',
+        },
+        '65f000000000000000000002'
+      );
+      expect(blockedTech.activationUrl).toMatch(/\/activate-account\//);
+      expect(mockResendSend).toHaveBeenCalledTimes(1);
+      expect(consoleWarnSpy.mock.calls.flat().join('\n')).toContain('EMAIL_SANDBOX_RECIPIENT_RESTRICTED');
+      expect(consoleWarnSpy.mock.calls.flat().join('\n')).not.toContain(blockedTech.activationUrl);
+
+      // Approved activation succeeds via onboarding@resend.dev only for approved recipient
+      mockResendSend.mockResolvedValueOnce({ data: { id: 're_tech_ok_1' }, error: null });
+      const okTech = await technicianService.createTechnician(
+        {
+          firstName: 'Approved',
+          lastName: 'Tech',
+          email: 'approved.tech@staging-tms.org',
+          employeeId: 'EMP-SBX-2',
+        },
+        '65f000000000000000000002'
+      );
+      expect(okTech.activationUrl).toMatch(/\/activate-account\//);
+      expect(mockResendSend).toHaveBeenCalledTimes(2);
+      expect(mockResendSend.mock.calls[1][0].to).toEqual(['approved.tech@staging-tms.org']);
+
+      // 3) Reminder service & all provider drivers (Resend, SMTP, Simulated) cannot bypass recipient policy
+      process.env.RESEND_TEST_RECIPIENT_EMAIL = 'admin.team@gmail.com';
+      const reminderTemplate = {
+        templateId: 'SANDBOX_TEST_TPL',
+        version: 1,
+        subject: 'Reminder {{name}}',
+        htmlBody: '<p>Hi {{name}}</p>',
+        textBody: 'Hi {{name}}',
+      };
+      for (const providerName of ['resend', 'smtp', 'simulated']) {
+        const blockedRem = await reminderEmailService.sendReminderEmail({
+          template: reminderTemplate,
+          payload: { name: 'Tenant' },
+          recipientEmail: 'blocked.reminder@staging-tms.org',
+          providerName,
+        });
+        expect(blockedRem.success).toBe(false);
+        expect(blockedRem.error.code).toBe('EMAIL_SANDBOX_RECIPIENT_RESTRICTED');
+      }
+      const directSmtpBlocked = await new SmtpProvider({ host: 'smtp.example.com', user: 'u' }).send({
+        to: 'blocked.smtp@staging-tms.org',
+        subject: 'Direct',
+        text: 'Body',
+      });
+      expect(directSmtpBlocked.success).toBe(false);
+      expect(directSmtpBlocked.error.code).toBe('EMAIL_SANDBOX_RECIPIENT_RESTRICTED');
+
+      const directSimBlocked = await new SimulatedEmailProvider({ delayMs: 0 }).send({
+        to: 'blocked.sim@staging-tms.org',
+        subject: 'Direct',
+        text: 'Body',
+      });
+      expect(directSimBlocked.success).toBe(false);
+      expect(directSimBlocked.error.code).toBe('EMAIL_SANDBOX_RECIPIENT_RESTRICTED');
+
+      // Approved reminder still delivers cleanly via Resend
+      mockResendSend.mockResolvedValueOnce({ data: { id: 're_rem_ok_1' }, error: null });
+      const okRem = await reminderEmailService.sendReminderEmail({
+        template: reminderTemplate,
+        payload: { name: 'Admin' },
+        recipientEmail: 'Admin <ADMIN.TEAM@GMAIL.COM>',
+        providerName: 'resend',
+      });
+      expect(okRem.success).toBe(true);
+      expect(mockResendSend).toHaveBeenCalledTimes(3);
+      expect(mockResendSend.mock.calls[2][0].to).toEqual(['admin.team@gmail.com']);
+
+      // 4) Payment/transactional service helper blocks unapproved recipient without calling Resend
+      const receiptBlocked = await sendPaymentReceiptEmail(
+        { firstName: 'T', email: 'blocked.billing@staging-tms.org' },
+        { _id: 'pay1', type: 'monthly_rent', amount: 1000 },
+        { name: 'Apt 1' },
+        { fileId: 'file1' }
+      );
+      expect(receiptBlocked).toBeNull();
+      expect(mockResendSend).toHaveBeenCalledTimes(3);
+    });
+
+    it('fails safely when RESEND_ALLOW_SANDBOX_SENDER=true in staging but RESEND_TEST_RECIPIENT_EMAIL is missing or invalid', async () => {
+      process.env.NODE_ENV = 'production';
+      process.env.APP_ENV = 'staging';
+      process.env.RESEND_API_KEY = 're_test_key_staging';
+      process.env.EMAIL_FROM = 'onboarding@resend.dev';
+      process.env.RESEND_ALLOW_SANDBOX_SENDER = 'true';
+
+      for (const badRecipient of [undefined, '', 'not-an-email']) {
+        if (badRecipient === undefined) {
+          delete process.env.RESEND_TEST_RECIPIENT_EMAIL;
+        } else {
+          process.env.RESEND_TEST_RECIPIENT_EMAIL = badRecipient;
+        }
+
+        const deliveryState = isEmailDeliveryConfigured();
+        expect(deliveryState.ready).toBe(false);
+        expect(deliveryState.code).toBe('EMAIL_SANDBOX_RECIPIENT_MISSING');
+
+        const senderCheck = validateEmailSenderConfig();
+        expect(senderCheck.valid).toBe(false);
+        expect(senderCheck.code).toBe('EMAIL_SANDBOX_RECIPIENT_MISSING');
+
+        await expect(
+          sendEmailMessage({ to: 'admin.team@gmail.com', subject: 'Test', text: 'Body' })
+        ).rejects.toMatchObject({ code: 'EMAIL_SANDBOX_RECIPIENT_MISSING' });
+
+        const provider = new ResendProvider();
+        const providerRes = await provider.send({
+          to: 'admin.team@gmail.com',
+          subject: 'Reminder',
+          text: 'Body',
+        });
+        expect(providerRes.success).toBe(false);
+        expect(providerRes.error.code).toBe('EMAIL_SANDBOX_RECIPIENT_MISSING');
+      }
+
+      const forgotMissingRecipient = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.65' },
+        body: JSON.stringify({ email: 'admin.team@gmail.com' }),
+      });
+      expect(forgotMissingRecipient.status).toBe(503);
+      expect((await forgotMissingRecipient.json()).code).toBe('EMAIL_SERVICE_UNAVAILABLE');
+      expect(inMemoryUsers.find((u) => u.email === 'admin.team@gmail.com').passwordResetToken).toBeUndefined();
+      expect(mockResendSend).not.toHaveBeenCalled();
+    });
+
+    it('keeps verified custom-domain sending unchanged in staging and production when sandbox flag is off', async () => {
+      process.env.RESEND_API_KEY = 're_verified_domain_key';
+      process.env.EMAIL_FROM = 'TMS Auth <noreply@mail.staging-tms.org>';
+      delete process.env.RESEND_ALLOW_SANDBOX_SENDER;
+      delete process.env.RESEND_TEST_RECIPIENT_EMAIL;
+
+      for (const envPair of [
+        { NODE_ENV: 'production', APP_ENV: 'staging' },
+        { NODE_ENV: 'production', APP_ENV: 'production' },
+      ]) {
+        process.env.NODE_ENV = envPair.NODE_ENV;
+        process.env.APP_ENV = envPair.APP_ENV;
+        mockResendSend.mockResolvedValueOnce({ data: { id: `re_verified_${envPair.APP_ENV}` }, error: null });
+
+        const result = await sendEmailMessage({
+          to: 'any.recipient@external-domain.org',
+          subject: 'Verified Domain Email',
+          text: 'Hello',
+        });
+        expect(result.id).toBe(`re_verified_${envPair.APP_ENV}`);
+      }
+      expect(mockResendSend).toHaveBeenCalledTimes(2);
     });
   });
 });

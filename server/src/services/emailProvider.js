@@ -25,11 +25,74 @@ const PLACEHOLDER_EMAIL_DOMAINS = new Set([
   'invalid',
 ]);
 
+export const parseEmailAddressSpec = (rawValue, { strictTld = true } = {}) => {
+  if (typeof rawValue !== 'string') {
+    return { valid: false, email: '', raw: '' };
+  }
+
+  // Reject CRLF, NUL, other ASCII control characters, and multi-recipient delimiters upfront
+  if (/[\x00-\x1f\x7f,;]/.test(rawValue)) {
+    return { valid: false, email: '', raw: '' };
+  }
+
+  const trimmed = rawValue.trim();
+  if (!trimmed) {
+    return { valid: false, email: '', raw: '' };
+  }
+
+  const firstLt = trimmed.indexOf('<');
+  const lastLt = trimmed.lastIndexOf('<');
+  const firstGt = trimmed.indexOf('>');
+  const lastGt = trimmed.lastIndexOf('>');
+
+  let email = trimmed;
+  if (firstLt !== -1 || firstGt !== -1) {
+    // Require a single balanced <email> segment terminating the address specification
+    if (
+      firstLt === -1 ||
+      firstGt === -1 ||
+      firstLt !== lastLt ||
+      firstGt !== lastGt ||
+      firstGt !== trimmed.length - 1 ||
+      firstGt <= firstLt + 1
+    ) {
+      return { valid: false, email: '', raw: '' };
+    }
+
+    const displayName = trimmed.slice(0, firstLt).trim();
+    // Prevent spoofed email addresses inside display-name text (e.g. "evil@a.com <ok@b.com>")
+    if (displayName.includes('@')) {
+      return { valid: false, email: '', raw: '' };
+    }
+
+    email = trimmed.slice(firstLt + 1, firstGt).trim();
+  }
+
+  if (!email || /\s/.test(email)) {
+    return { valid: false, email: '', raw: '' };
+  }
+
+  const validEmail = strictTld ? isValidEmailAddress(email) : EMAIL_FORMAT_REGEX.test(email);
+  if (!validEmail) {
+    return { valid: false, email: '', raw: '' };
+  }
+
+  return {
+    valid: true,
+    email: email.toLowerCase(),
+    raw: trimmed,
+  };
+};
+
 /**
  * Extracts raw email address from either "email@domain" or "Display Name <email@domain>".
  */
 export const extractEmailAddress = (rawValue) => {
   if (!rawValue || typeof rawValue !== 'string') return '';
+  const parsed = parseEmailAddressSpec(rawValue, { strictTld: false });
+  if (parsed.valid) {
+    return parsed.email;
+  }
   const trimmed = rawValue.trim();
   if (!trimmed) return '';
   const match = trimmed.match(/<([^<>]+)>/);
@@ -48,15 +111,36 @@ export const formatFromAddress = (rawFrom) => {
   return `TMS Platform <${trimmed}>`;
 };
 
+const maskEmailToken = (token) => {
+  const clean = String(token ?? '').trim();
+  const firstAt = clean.indexOf('@');
+  const lastAt = clean.lastIndexOf('@');
+  if (firstAt <= 1 || firstAt !== lastAt) return '***';
+  return `${clean.slice(0, 2)}***${clean.slice(firstAt)}`;
+};
+
+const maskSingleEmail = (value) => {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '***';
+  const emailMatches = raw.match(/[^\s,;<>()[\]"'`\r\n]+@[^\s,;<>()[\]"'`\r\n]+/g);
+  if (emailMatches && emailMatches.length > 0) {
+    return emailMatches.map(maskEmailToken).join(', ');
+  }
+  return '***';
+};
+
 /**
  * Masks email addresses in logs so recipient PII is minimized while retaining diagnostics.
  */
 export const maskEmailForLog = (rawEmail) => {
   if (!rawEmail) return 'unknown';
-  const str = Array.isArray(rawEmail) ? rawEmail[0] : String(rawEmail);
-  const atIndex = str.indexOf('@');
-  if (atIndex <= 1) return '***';
-  return `${str.slice(0, 2)}***${str.slice(atIndex)}`;
+  const items = (Array.isArray(rawEmail) ? rawEmail : [rawEmail])
+    .flatMap((item) => String(item ?? '').split(/[,;]+/))
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  if (items.length === 0) return 'unknown';
+  return items.map(maskSingleEmail).join(', ');
 };
 
 /**
@@ -117,9 +201,146 @@ export const buildCanonicalGmailFilter = (rawEmail) => {
 
 export const getEmailRuntimeEnv = (options = {}) => {
   const nodeEnv = String(options.nodeEnv ?? process.env.NODE_ENV ?? config.NODE_ENV ?? '').trim().toLowerCase();
+  const rawExplicitAppEnv = options.appEnv !== undefined ? options.appEnv : process.env.APP_ENV;
+  const explicitAppEnv = typeof rawExplicitAppEnv === 'string' ? rawExplicitAppEnv.trim().toLowerCase() : '';
   const appEnv = String(options.appEnv ?? process.env.APP_ENV ?? config.APP_ENV ?? nodeEnv).trim().toLowerCase();
   const isStrictEnv = nodeEnv === 'production' || appEnv === 'staging';
-  return { nodeEnv, appEnv, isStrictEnv };
+  const isExplicitStaging = explicitAppEnv === 'staging';
+  return { nodeEnv, appEnv, explicitAppEnv, isStrictEnv, isExplicitStaging };
+};
+
+/**
+ * Evaluates whether staging-only Resend sandbox testing mode is explicitly opted in.
+ * Fail-closed: strictly requires positive identification APP_ENV=staging AND
+ * RESEND_ALLOW_SANDBOX_SENDER=true. Never enabled in production or uncertain environments.
+ */
+export const getStagingResendSandboxState = (options = {}) => {
+  const { nodeEnv, explicitAppEnv, isExplicitStaging } = getEmailRuntimeEnv(options);
+  const rawFlag =
+    options.allowSandboxSender !== undefined
+      ? options.allowSandboxSender
+      : process.env.RESEND_ALLOW_SANDBOX_SENDER;
+  const sandboxFlagRequested = String(rawFlag ?? '').trim().toLowerCase() === 'true';
+
+  if (!isExplicitStaging || explicitAppEnv === 'production' || !sandboxFlagRequested) {
+    return {
+      enabled: false,
+      isExplicitStaging,
+      sandboxFlagRequested,
+      blockedByEnv: sandboxFlagRequested && (!isExplicitStaging || explicitAppEnv === 'production' || nodeEnv === 'production'),
+      valid: true,
+      code: 'SANDBOX_DISABLED',
+      reason: null,
+      approvedRecipient: '',
+    };
+  }
+
+  const rawTestRecipient =
+    options.testRecipientEmail !== undefined
+      ? options.testRecipientEmail
+      : process.env.RESEND_TEST_RECIPIENT_EMAIL;
+  const normalizedRecipient =
+    typeof rawTestRecipient === 'string' ? rawTestRecipient.trim().toLowerCase() : '';
+
+  if (!normalizedRecipient || !isValidEmailAddress(normalizedRecipient)) {
+    return {
+      enabled: true,
+      isExplicitStaging: true,
+      sandboxFlagRequested: true,
+      blockedByEnv: false,
+      valid: false,
+      code: 'EMAIL_SANDBOX_RECIPIENT_MISSING',
+      reason:
+        'RESEND_TEST_RECIPIENT_EMAIL must be configured with a valid approved Resend recipient email when RESEND_ALLOW_SANDBOX_SENDER=true in staging.',
+      approvedRecipient: '',
+    };
+  }
+
+  return {
+    enabled: true,
+    isExplicitStaging: true,
+    sandboxFlagRequested: true,
+    blockedByEnv: false,
+    valid: true,
+    code: 'OK',
+    reason: null,
+    approvedRecipient: normalizedRecipient,
+  };
+};
+
+/**
+ * Enforces exact normalized recipient allowlisting whenever staging sandbox mode
+ * (or onboarding@resend.dev sandbox sender) is active. Never logs or discloses the allowlisted email.
+ */
+export const validateSandboxRecipientPolicy = (to, options = {}) => {
+  const sandboxState = getStagingResendSandboxState(options);
+  const rawFrom =
+    options.from !== undefined
+      ? options.from
+      : (process.env.EMAIL_FROM !== undefined ? process.env.EMAIL_FROM : config.EMAIL_FROM);
+  const fromEmail = extractEmailAddress(rawFrom).toLowerCase();
+  const usesResendSandboxSender = fromEmail === 'onboarding@resend.dev' || fromEmail.endsWith('@resend.dev');
+
+  if (!sandboxState.enabled && !usesResendSandboxSender) {
+    return { allowed: true, sandboxMode: false, code: 'OK', reason: null };
+  }
+
+  if (!sandboxState.enabled) {
+    return {
+      allowed: false,
+      sandboxMode: false,
+      code: 'EMAIL_SENDER_UNVERIFIED',
+      statusCode: 503,
+      reason:
+        'EMAIL_FROM cannot use Resend sandbox sender (onboarding@resend.dev) unless RESEND_ALLOW_SANDBOX_SENDER=true in an explicitly identified staging environment.',
+    };
+  }
+
+  if (!sandboxState.valid) {
+    return {
+      allowed: false,
+      sandboxMode: true,
+      code: sandboxState.code,
+      statusCode: 503,
+      reason: sandboxState.reason,
+    };
+  }
+
+  const rawRecipients = Array.isArray(to) ? to : [to];
+  if (rawRecipients.length === 0) {
+    return {
+      allowed: false,
+      sandboxMode: true,
+      code: 'EMAIL_SANDBOX_RECIPIENT_RESTRICTED',
+      statusCode: 503,
+      reason: 'Outbound email in staging sandbox mode requires an approved test recipient.',
+      normalizedRecipients: [],
+    };
+  }
+
+  const normalizedRecipients = [];
+  for (const entry of rawRecipients) {
+    const parsedEntry = parseEmailAddressSpec(entry, { strictTld: true });
+    if (!parsedEntry.valid || parsedEntry.email !== sandboxState.approvedRecipient) {
+      return {
+        allowed: false,
+        sandboxMode: true,
+        code: 'EMAIL_SANDBOX_RECIPIENT_RESTRICTED',
+        statusCode: 503,
+        reason: 'Outbound email in staging sandbox mode is restricted to the configured approved test recipient.',
+        normalizedRecipients: [],
+      };
+    }
+    normalizedRecipients.push(parsedEntry.email);
+  }
+
+  return {
+    allowed: true,
+    sandboxMode: true,
+    code: 'OK',
+    reason: null,
+    normalizedRecipients,
+  };
 };
 
 const getResendApiKey = () => {
@@ -131,26 +352,28 @@ const getResendApiKey = () => {
  * Validates configured sender (EMAIL_FROM) and optional reply-to (EMAIL_REPLY_TO).
  */
 export const validateEmailSenderConfig = (options = {}) => {
-  const { isStrictEnv } = getEmailRuntimeEnv(options);
+  const sandboxState = getStagingResendSandboxState(options);
 
   const rawFrom = options.from !== undefined
     ? options.from
     : (process.env.EMAIL_FROM !== undefined ? process.env.EMAIL_FROM : config.EMAIL_FROM);
-  const fromEmail = extractEmailAddress(rawFrom);
+  const parsedFrom = parseEmailAddressSpec(rawFrom, { strictTld: false });
+  const fromEmail = parsedFrom.valid ? parsedFrom.email : extractEmailAddress(rawFrom);
 
   const rawReplyTo = options.replyTo !== undefined
     ? options.replyTo
     : (process.env.EMAIL_REPLY_TO !== undefined ? process.env.EMAIL_REPLY_TO : config.EMAIL_REPLY_TO);
-  const replyToEmail = extractEmailAddress(rawReplyTo);
+  const parsedReplyTo = parseEmailAddressSpec(rawReplyTo, { strictTld: false });
+  const replyToEmail = parsedReplyTo.valid ? parsedReplyTo.email : '';
   const replyToDomain = replyToEmail.includes('@') ? replyToEmail.split('@')[1].toLowerCase() : '';
   const validReplyTo =
+    parsedReplyTo.valid &&
     replyToEmail &&
-    EMAIL_FORMAT_REGEX.test(replyToEmail) &&
     !PLACEHOLDER_EMAIL_DOMAINS.has(replyToDomain)
-      ? (/<[^<>]+>/.test(String(rawReplyTo).trim()) ? String(rawReplyTo).trim() : replyToEmail)
+      ? (/<[^<>]+>/.test(parsedReplyTo.raw) ? parsedReplyTo.raw : replyToEmail)
       : null;
 
-  if (!fromEmail) {
+  if (!rawFrom || !String(rawFrom).trim()) {
     return {
       valid: false,
       code: 'EMAIL_SENDER_MISSING',
@@ -159,10 +382,11 @@ export const validateEmailSenderConfig = (options = {}) => {
       fromEmail: '',
       domain: '',
       replyTo: validReplyTo,
+      sandboxMode: sandboxState.enabled,
     };
   }
 
-  if (!EMAIL_FORMAT_REGEX.test(fromEmail)) {
+  if (!parsedFrom.valid) {
     return {
       valid: false,
       code: 'EMAIL_SENDER_INVALID',
@@ -171,6 +395,7 @@ export const validateEmailSenderConfig = (options = {}) => {
       fromEmail,
       domain: '',
       replyTo: validReplyTo,
+      sandboxMode: sandboxState.enabled,
     };
   }
 
@@ -185,18 +410,37 @@ export const validateEmailSenderConfig = (options = {}) => {
       fromEmail,
       domain,
       replyTo: validReplyTo,
+      sandboxMode: sandboxState.enabled,
     };
   }
 
-  if (isStrictEnv && (fromEmail.toLowerCase() === 'onboarding@resend.dev' || domain === 'resend.dev')) {
+  const isExactSandboxSender = fromEmail.toLowerCase() === 'onboarding@resend.dev';
+  if (domain === 'resend.dev') {
+    if (!isExactSandboxSender || !sandboxState.enabled) {
+      return {
+        valid: false,
+        code: 'EMAIL_SENDER_UNVERIFIED',
+        reason:
+          'EMAIL_FROM cannot use Resend sandbox sender (onboarding@resend.dev) unless RESEND_ALLOW_SANDBOX_SENDER=true in an explicitly identified staging environment. Configure a verified Resend sender domain.',
+        fromHeader: '',
+        fromEmail,
+        domain,
+        replyTo: validReplyTo,
+        sandboxMode: false,
+      };
+    }
+  }
+
+  if (sandboxState.enabled && !sandboxState.valid) {
     return {
       valid: false,
-      code: 'EMAIL_SENDER_UNVERIFIED',
-      reason: 'EMAIL_FROM cannot use Resend sandbox sender (onboarding@resend.dev) in staging/production. Configure a verified Resend sender domain.',
+      code: sandboxState.code,
+      reason: sandboxState.reason,
       fromHeader: '',
       fromEmail,
       domain,
       replyTo: validReplyTo,
+      sandboxMode: true,
     };
   }
 
@@ -208,6 +452,7 @@ export const validateEmailSenderConfig = (options = {}) => {
     fromEmail,
     domain,
     replyTo: validReplyTo,
+    sandboxMode: sandboxState.enabled,
   };
 };
 
@@ -231,17 +476,24 @@ export const isEmailDeliveryConfigured = (options = {}) => {
     return { ready: true, simulated: true, code: 'SIMULATION', reason: null };
   }
 
-  const senderCheck = validateEmailSenderConfig({ nodeEnv, appEnv });
+  const senderCheck = validateEmailSenderConfig(options);
   if (!senderCheck.valid) {
     return {
       ready: false,
       simulated: false,
       code: senderCheck.code,
       reason: senderCheck.reason,
+      sandboxMode: Boolean(senderCheck.sandboxMode),
     };
   }
 
-  return { ready: true, simulated: false, code: 'OK', reason: null };
+  return {
+    ready: true,
+    simulated: false,
+    code: 'OK',
+    reason: null,
+    sandboxMode: Boolean(senderCheck.sandboxMode),
+  };
 };
 
 /**
@@ -273,7 +525,7 @@ export const getEmailServiceHealth = (options = {}) => {
     };
   }
 
-  const senderCheck = validateEmailSenderConfig({ nodeEnv, appEnv });
+  const senderCheck = validateEmailSenderConfig(options);
 
   return {
     status: 'UP',
@@ -281,12 +533,15 @@ export const getEmailServiceHealth = (options = {}) => {
     senderConfigured: senderCheck.valid,
     senderCode: senderCheck.code,
     senderDomain: senderCheck.domain || null,
+    sandboxMode: Boolean(senderCheck.sandboxMode),
     replyToConfigured: Boolean(senderCheck.replyTo),
     provider: 'resend',
     isProduction: isStrictEnv,
     appEnv,
     message: senderCheck.valid
-      ? 'Resend API client and verified sender are configured.'
+      ? (senderCheck.sandboxMode
+          ? 'Resend API client configured in staging sandbox mode with test-recipient allowlist.'
+          : 'Resend API client and verified sender are configured.')
       : `Resend API client is configured, but sender configuration requires attention: ${senderCheck.reason}`
   };
 };
@@ -336,13 +591,17 @@ export const verifyEmailConfiguration = () => {
     return;
   }
 
-  const senderCheck = validateEmailSenderConfig({ nodeEnv, appEnv });
+  const senderCheck = validateEmailSenderConfig({ nodeEnv, appEnv: process.env.APP_ENV });
   if (!senderCheck.valid) {
     logger.error(`Email Service configuration error [${senderCheck.code}]: ${senderCheck.reason}`);
     return;
   }
 
-  logger.info(`Email Service: Resend API and sender (${senderCheck.domain}) configured successfully.`);
+  logger.info(
+    senderCheck.sandboxMode
+      ? `Email Service: Resend API configured in staging sandbox mode (${senderCheck.domain}) with restricted recipient allowlist.`
+      : `Email Service: Resend API and sender (${senderCheck.domain}) configured successfully.`
+  );
 };
 
 /**
@@ -370,13 +629,22 @@ export const sendEmailMessage = async ({ to, subject, html, text, attachments = 
     return { id: 'simulated-email-id', simulated: true };
   }
 
-  const senderCheck = validateEmailSenderConfig({ nodeEnv, appEnv });
+  const senderCheck = validateEmailSenderConfig();
   if (!senderCheck.valid) {
     const err = new Error(`Email sender configuration error: ${senderCheck.reason}`);
     err.code = senderCheck.code;
     err.statusCode = 503;
     logger.error(`[EmailProvider] ${err.message}`);
     throw err;
+  }
+
+  const recipientCheck = validateSandboxRecipientPolicy(to);
+  if (!recipientCheck.allowed) {
+    const recipientErr = new Error(recipientCheck.reason);
+    recipientErr.code = recipientCheck.code;
+    recipientErr.statusCode = recipientCheck.statusCode || 503;
+    logger.error(`[EmailProvider] Blocked outbound email to ${maskEmailForLog(to)} [${recipientCheck.code}]: ${recipientCheck.reason}`);
+    throw recipientErr;
   }
 
   try {
@@ -404,11 +672,15 @@ export const sendEmailMessage = async ({ to, subject, html, text, attachments = 
       })
     );
 
-    const maskedRecipient = maskEmailForLog(to);
+    const outboundRecipients = recipientCheck.sandboxMode && recipientCheck.normalizedRecipients?.length
+      ? recipientCheck.normalizedRecipients
+      : (Array.isArray(to) ? to : [to]);
+
+    const maskedRecipient = maskEmailForLog(outboundRecipients);
     logger.info(`Sending email to ${maskedRecipient} via Resend from domain ${senderCheck.domain}...`);
     const emailPayload = {
       from: senderCheck.fromHeader,
-      to: Array.isArray(to) ? to : [to],
+      to: outboundRecipients,
       subject,
     };
 

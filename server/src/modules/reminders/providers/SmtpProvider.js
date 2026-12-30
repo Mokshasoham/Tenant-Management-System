@@ -8,6 +8,7 @@ import nodemailer from 'nodemailer';
 import { IEmailProvider, createDeliveryResult } from './IEmailProvider.js';
 import config from '../../../config/config.js';
 import logger from '../../../platform/logging/logger.js';
+import { validateSandboxRecipientPolicy, maskEmailForLog } from '../../../services/emailProvider.js';
 
 const DEFAULT_TIMEOUT_MS = 30000; // 30s timeout for SMTP operations
 
@@ -41,6 +42,24 @@ export class SmtpProvider extends IEmailProvider {
     const startTime = Date.now();
     const { to, subject, html, text, attachments = [], metadata = {} } = options;
 
+    const recipientCheck = validateSandboxRecipientPolicy(to, {
+      from: process.env.EMAIL_FROM !== undefined ? process.env.EMAIL_FROM : (this.fromAddress || ''),
+      nodeEnv: process.env.NODE_ENV,
+      appEnv: process.env.APP_ENV,
+    });
+    if (!recipientCheck.allowed) {
+      logger.warn(`[SmtpProvider] Blocked outbound email to ${maskEmailForLog(to)} [${recipientCheck.code}]`);
+      return createDeliveryResult({
+        success: false,
+        provider: this.name,
+        latencyMs: Date.now() - startTime,
+        error: {
+          code: recipientCheck.code,
+          message: recipientCheck.reason,
+        },
+      });
+    }
+
     if (!this.transporter) {
       return createDeliveryResult({
         success: false,
@@ -53,7 +72,11 @@ export class SmtpProvider extends IEmailProvider {
       });
     }
 
-    const recipientStr = Array.isArray(to) ? to.join(', ') : String(to || '');
+    const outboundRecipients = recipientCheck.sandboxMode && recipientCheck.normalizedRecipients?.length
+      ? recipientCheck.normalizedRecipients
+      : (Array.isArray(to) ? to : [to]);
+    const recipientStr = outboundRecipients.join(', ');
+    const maskedRecipients = maskEmailForLog(outboundRecipients);
 
     const mailOptions = {
       from: `TMS Platform <${this.fromAddress}>`,
@@ -68,7 +91,7 @@ export class SmtpProvider extends IEmailProvider {
       }
     };
 
-    logger.info(`[SmtpProvider] Sending SMTP email to ${recipientStr}`, {
+    logger.info(`[SmtpProvider] Sending SMTP email to ${maskedRecipients}`, {
       subject,
       attachmentCount: attachments.length,
       correlationId: metadata.correlationId || metadata.reminderId || null
@@ -91,7 +114,7 @@ export class SmtpProvider extends IEmailProvider {
       const latencyMs = Date.now() - startTime;
       const messageId = info?.messageId || `smtp-${Date.now()}`;
 
-      logger.info(`[SmtpProvider] Successfully sent SMTP email to ${recipientStr}. Message ID: ${messageId} (${latencyMs}ms)`);
+      logger.info(`[SmtpProvider] Successfully sent SMTP email to ${maskedRecipients}. Message ID: ${messageId} (${latencyMs}ms)`);
 
       return createDeliveryResult({
         success: true,
@@ -104,7 +127,7 @@ export class SmtpProvider extends IEmailProvider {
       if (timeoutId) clearTimeout(timeoutId);
       const latencyMs = Date.now() - startTime;
       const isTimeout = err.message?.includes('timed out');
-      logger.error(`[SmtpProvider] SMTP delivery failed to ${recipientStr}:`, err.message);
+      logger.error(`[SmtpProvider] SMTP delivery failed to ${maskedRecipients}:`, err.message);
 
       return createDeliveryResult({
         success: false,

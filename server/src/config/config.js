@@ -42,6 +42,8 @@ const config = {
   RESEND_API_KEY: process.env.RESEND_API_KEY,
   EMAIL_FROM: (process.env.EMAIL_FROM || '').trim(),
   EMAIL_REPLY_TO: (process.env.EMAIL_REPLY_TO || '').trim(),
+  RESEND_ALLOW_SANDBOX_SENDER: (process.env.RESEND_ALLOW_SANDBOX_SENDER || '').trim().toLowerCase() === 'true',
+  RESEND_TEST_RECIPIENT_EMAIL: (process.env.RESEND_TEST_RECIPIENT_EMAIL || '').trim().toLowerCase(),
   
   // Logs
   LOG_LEVEL: process.env.LOG_LEVEL || 'debug',
