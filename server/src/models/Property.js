@@ -343,22 +343,42 @@ propertySchema.post('deleteOne', { document: true, query: false }, async functio
   try {
     const FileMetadata = mongoose.model('FileMetadata');
     const { deleteFileFromStorage } = await import('../services/fileService.js');
-    
-    if (this.media && this.media.length > 0) {
+    const path = (await import('path')).default;
+    const metaMap = new Map();
+
+    if (Array.isArray(this.media)) {
       for (const item of this.media) {
-        if (item.key) {
-          const cleanFilename = item.key.split('/').pop();
-          await deleteFileFromStorage(item.key, cleanFilename);
-          await FileMetadata.deleteOne({ key: item.key });
+        if (!item?.key) continue;
+        const meta = await FileMetadata.findOne({ key: item.key });
+        if (meta && meta._id) {
+          metaMap.set(String(meta._id), meta);
+        } else {
+          console.warn(`[Property.post(deleteOne)] Skipping media key without FileMetadata: ${item.key}`);
         }
       }
     }
 
     const relatedFiles = await FileMetadata.find({ relatedEntity: this._id, relatedModel: 'Property' });
     for (const meta of relatedFiles) {
-      const cleanFilename = meta.key.split('/').pop();
-      await deleteFileFromStorage(meta.key, cleanFilename);
-      await meta.deleteOne();
+      if (meta && meta._id) {
+        metaMap.set(String(meta._id), meta);
+      }
+    }
+
+    for (const meta of metaMap.values()) {
+      try {
+        const cleanFilename = meta.key ? path.basename(meta.key) : meta.filename;
+        await deleteFileFromStorage(meta.key, cleanFilename, {
+          storageProvider: meta.storageProvider,
+          storageBucket: meta.storageBucket,
+          url: meta.url,
+        });
+      } catch (fileErr) {
+        console.error(
+          `[Property.post(deleteOne)] File cleanup failed (fileId=${meta._id}, provider=${meta.storageProvider || 'unknown'}, bucket=${meta.storageBucket || 'none'}, key=${meta.key}):`,
+          fileErr.message
+        );
+      }
     }
   } catch (err) {
     console.error('[Property.post(deleteOne)] File cleanup error:', err);

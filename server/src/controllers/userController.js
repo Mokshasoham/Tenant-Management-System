@@ -9,10 +9,38 @@ import { AppError, asyncHandler } from '../utils/errorHandling.js';
 import { normalizePagination, escapeRegex } from '../utils/paginationHelper.js';
 import { hashPassword } from '../utils/password.js';
 import logger from '../utils/logger.js';
-import { uploadFileBuffer } from '../services/fileService.js';
+import path from 'path';
+import { uploadFileBuffer, deleteFileFromStorage } from '../services/fileService.js';
 import { disconnectUserSockets } from '../socket/socketEmitter.js';
 import { isValidEmailAddress } from '../services/emailProvider.js';
 import { hasEmailOrCanonicalCollision } from './authController.js';
+
+const mergeKycDocuments = (userObj, protocol, host) => {
+  const hasLegacy = Array.isArray(userObj.kycDocuments);
+  const hasFileIds = Array.isArray(userObj.kycFileIds);
+  if (!hasLegacy && !hasFileIds) {
+    return undefined;
+  }
+
+  const normalize = (doc) => {
+    if (typeof doc !== 'string') return '';
+    const trimmed = doc.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    return `${protocol}://${host}${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
+  };
+
+  const legacyUrls = hasLegacy ? userObj.kycDocuments.map(normalize).filter(Boolean) : [];
+  const fileIdUrls = hasFileIds
+    ? userObj.kycFileIds
+        .map((fileId) => (fileId ? `${protocol}://${host}/api/files/download/${fileId}` : ''))
+        .filter(Boolean)
+    : [];
+
+  return Array.from(new Set([...legacyUrls, ...fileIdUrls]));
+};
 
 const resolveUserUrls = (user, req) => {
   if (!user) return user;
@@ -31,15 +59,9 @@ const resolveUserUrls = (user, req) => {
       : `${fullAvatar}?v=${versionParam}`;
   }
 
-  if (userObj.kycFileIds && userObj.kycFileIds.length > 0) {
-    userObj.kycDocuments = userObj.kycFileIds.map(fileId => `${protocol}://${host}/api/files/download/${fileId}`);
-  } else if (userObj.kycDocuments && userObj.kycDocuments.length > 0) {
-    userObj.kycDocuments = userObj.kycDocuments.map(doc => {
-      if (doc && !doc.startsWith('http')) {
-        return `${protocol}://${host}/${doc.startsWith('/') ? '' : '/'}${doc}`;
-      }
-      return doc;
-    });
+  const mergedKycDocuments = mergeKycDocuments(userObj, protocol, host);
+  if (mergedKycDocuments !== undefined) {
+    userObj.kycDocuments = mergedKycDocuments;
   }
   return userObj;
 };
@@ -489,23 +511,62 @@ export const uploadKycDocuments = asyncHandler(async (req, res) => {
   }
 
   const fileRecords = [];
-  for (const file of req.files) {
-    const record = await uploadFileBuffer({
-      buffer: file.buffer,
-      filename: file.originalname,
-      mimeType: file.mimetype,
-      category: 'kyc',
-      uploaderId: req.user.userId || req.user._id,
-      relatedEntityId: user._id,
-      relatedModelName: 'User'
-    });
-    fileRecords.push(record);
-  }
+  const newlyCreatedFiles = [];
 
-  const fileUrls = fileRecords.map(r => r.url);
-  user.kycDocuments = [...user.kycDocuments, ...fileUrls];
-  user.kycStatus = 'pending';
-  await user.save();
+  try {
+    for (const file of req.files) {
+      const record = await uploadFileBuffer({
+        buffer: file.buffer,
+        filename: file.originalname,
+        mimeType: file.mimetype,
+        category: 'kyc',
+        uploaderId: req.user.userId || req.user._id,
+        relatedEntityId: user._id,
+        relatedModelName: 'User'
+      });
+      if (record && !record._isDeduplicated && record.key) {
+        newlyCreatedFiles.push({
+          key: record.key,
+          filename: path.basename(record.key),
+          storageProvider: record.storageProvider,
+          storageBucket: record.storageBucket || null,
+          url: record.url,
+        });
+      }
+      fileRecords.push(record);
+    }
+
+    const fileUrls = fileRecords.map(r => r.url).filter(Boolean);
+    const newFileIds = fileRecords.map(r => r._id).filter(Boolean);
+    const existingDocs = Array.isArray(user.kycDocuments) ? user.kycDocuments.filter(Boolean) : [];
+    const existingIds = Array.isArray(user.kycFileIds) ? user.kycFileIds.filter(Boolean) : [];
+    user.kycDocuments = Array.from(new Set([...existingDocs, ...fileUrls]));
+    const seenIds = new Set();
+    user.kycFileIds = [...existingIds, ...newFileIds].filter((id) => {
+      const key = String(id);
+      if (seenIds.has(key)) return false;
+      seenIds.add(key);
+      return true;
+    });
+    user.kycStatus = 'pending';
+    await user.save();
+  } catch (err) {
+    for (const item of newlyCreatedFiles) {
+      try {
+        await deleteFileFromStorage(item.key, item.filename, {
+          storageProvider: item.storageProvider,
+          storageBucket: item.storageBucket,
+          url: item.url,
+          forceMetadataCleanup: true, // Strictly pre-commit upload rollback
+        });
+      } catch (rollbackErr) {
+        logger.error(
+          `[uploadKycDocuments Rollback] Failed to clean up ${item.key} (provider=${item.storageProvider || 'unknown'}, bucket=${item.storageBucket || 'none'}): ${rollbackErr.message}`
+        );
+      }
+    }
+    throw err;
+  }
 
   logger.info(`KYC documents uploaded for user: ${user.email}`);
 

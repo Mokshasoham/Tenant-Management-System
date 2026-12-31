@@ -5,6 +5,9 @@
  */
 
 import { jest } from '@jest/globals';
+import os from 'os';
+import path from 'path';
+import fs from 'fs';
 import exportManager from '../../../src/modules/reporting/exporters/ExportManager.js';
 import pdfExporter from '../../../src/modules/reporting/exporters/PdfExporter.js';
 import csvExporter from '../../../src/modules/reporting/exporters/CsvExporter.js';
@@ -14,11 +17,32 @@ import exportWorker from '../../../src/modules/reporting/workers/ExportWorker.js
 import reportService from '../../../src/modules/reporting/services/ReportService.js';
 import ReportResponseBuilder from '../../../src/modules/reporting/builders/ReportResponseBuilder.js';
 import ReportAudit from '../../../src/modules/reporting/models/ReportAudit.js';
-import storageProvider from '../../../src/platform/storage/storageProvider.js';
+import FileMetadata from '../../../src/models/FileMetadata.js';
+import storageConfig from '../../../src/platform/config/storage.js';
 import eventBus from '../../../src/platform/events/eventBus.js';
 
 describe('Phase 2.3.4.4 — Universal Report Export Engine Unit Tests', () => {
   let sampleDTO;
+  let tmpUploadDir;
+  let origLocalPath;
+  let origAllowLocal;
+
+  beforeAll(() => {
+    origLocalPath = storageConfig.localPath;
+    origAllowLocal = storageConfig.allowLocalStorage;
+    tmpUploadDir = path.join(os.tmpdir(), `tms-export-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    fs.mkdirSync(tmpUploadDir, { recursive: true });
+    storageConfig.localPath = tmpUploadDir;
+    storageConfig.allowLocalStorage = true;
+  });
+
+  afterAll(() => {
+    storageConfig.localPath = origLocalPath;
+    storageConfig.allowLocalStorage = origAllowLocal;
+    if (fs.existsSync(tmpUploadDir)) {
+      fs.rmSync(tmpUploadDir, { recursive: true, force: true });
+    }
+  });
 
   beforeEach(() => {
     const builder = new ReportResponseBuilder('revenue');
@@ -66,9 +90,13 @@ describe('Phase 2.3.4.4 — Universal Report Export Engine Unit Tests', () => {
   // 2. EXPORT MANAGER FACADE & SIGNED URLS
   // ─────────────────────────────────────────────────────────────
   describe('ExportManager Facade & Storage Uploads', () => {
-    test('exportManager uploads binary and returns signed URL with REPORT_EXPORT_TTL', async () => {
-      jest.spyOn(storageProvider, 'upload').mockResolvedValue({ url: '/uploads/reports/revenue_123.pdf', filename: 'revenue_123.pdf' });
-      jest.spyOn(storageProvider, 'getSignedUrl').mockResolvedValue('https://storage.provider/signed-url?token=abc');
+    test('exportManager uploads binary via unified FileService and returns auth-gated download URL with REPORT_EXPORT_TTL', async () => {
+      jest.spyOn(FileMetadata, 'findOne').mockResolvedValue(null);
+      jest.spyOn(FileMetadata, 'create').mockImplementation(async (doc) => ({
+        ...doc,
+        _id: '507f1f77bcf86cd799439088',
+        save: jest.fn().mockResolvedValue(true),
+      }));
 
       const result = await exportManager.export('pdf', sampleDTO, {
         userId: '507f1f77bcf86cd799439011',
@@ -77,7 +105,8 @@ describe('Phase 2.3.4.4 — Universal Report Export Engine Unit Tests', () => {
 
       expect(result.success).toBe(true);
       expect(result.format).toBe('pdf');
-      expect(result.downloadUrl).toContain('signed-url');
+      expect(result.fileId).toBe('507f1f77bcf86cd799439088');
+      expect(result.downloadUrl).toBe('/api/files/download/507f1f77bcf86cd799439088');
       expect(result.expiresAt).toBeDefined();
     });
 
@@ -110,8 +139,13 @@ describe('Phase 2.3.4.4 — Universal Report Export Engine Unit Tests', () => {
 
       jest.spyOn(reportService, 'generateReport').mockResolvedValue(sampleDTO);
       jest.spyOn(exportQueue, 'updateProgress').mockResolvedValue({});
-      jest.spyOn(storageProvider, 'upload').mockResolvedValue({ url: '/uploads/reports/revenue_123.pdf', filename: 'revenue_123.pdf' });
-      jest.spyOn(storageProvider, 'getSignedUrl').mockResolvedValue('https://storage.provider/signed');
+      jest.spyOn(FileMetadata, 'findOne').mockResolvedValue(null);
+      jest.spyOn(FileMetadata, 'create').mockImplementation(async (doc) => ({
+        ...doc,
+        _id: '507f1f77bcf86cd799439089',
+        save: jest.fn().mockResolvedValue(true),
+      }));
+      jest.spyOn(ReportAudit, 'create').mockResolvedValue({});
 
       await exportWorker.processJob(mockJob);
 

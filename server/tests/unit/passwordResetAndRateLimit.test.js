@@ -13,6 +13,10 @@
 import { jest, describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from '@jest/globals';
 import crypto from 'crypto';
 import express from 'express';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import mongoose from 'mongoose';
 
 // ---------------------------------------------------------------------------
 // 1. Pre-declare ESM module mocks before importing application modules
@@ -47,7 +51,12 @@ const { ResendProvider } = await import('../../src/modules/reminders/providers/R
 const { SmtpProvider } = await import('../../src/modules/reminders/providers/SmtpProvider.js');
 const { SimulatedEmailProvider } = await import('../../src/modules/reminders/providers/SimulatedEmailProvider.js');
 const { default: reminderEmailService } = await import('../../src/modules/reminders/services/reminderEmailService.js');
-const { sendPaymentReceiptEmail } = await import('../../src/services/emailService.js');
+const {
+  sendPaymentReceiptEmail,
+  sendPaymentFailedEmail,
+  sendLateFeeAppliedEmail,
+  sendRentReminderEmail,
+} = await import('../../src/services/emailService.js');
 const { resolveFrontendBaseUrl, parseTrustProxy, resolveTrustProxySetting } = await import('../../src/config/networkSecurity.js');
 const { comparePassword, hashPassword } = await import('../../src/utils/password.js');
 const { generateToken, verifyToken, generateTwoFactorChallengeToken, verifyTwoFactorChallengeToken } = await import('../../src/utils/jwt.js');
@@ -2456,6 +2465,144 @@ describe('Password Reset, Resend Delivery & Login Rate Limiting Suite', () => {
         expect(result.id).toBe(`re_verified_${envPair.APP_ENV}`);
       }
       expect(mockResendSend).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('Phase 8 — Email Service Links, Attachment Safety & URL Validation', () => {
+    const validApiBase = 'https://api-staging.tms.example';
+    const validFrontendBase = 'https://app-staging.tms.example';
+    let savedEnv;
+    let tempDir;
+
+    beforeEach(() => {
+      savedEnv = { ...process.env };
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tms-phase8-email-'));
+      process.env.NODE_ENV = 'production';
+      process.env.APP_ENV = 'staging';
+      process.env.RESEND_API_KEY = 're_phase8_test_key';
+      process.env.EMAIL_FROM = 'TMS Billing <noreply@mail.staging-tms.org>';
+      process.env.BASE_URL = validApiBase;
+      process.env.FRONTEND_BASE_URL = validFrontendBase;
+      delete process.env.RESEND_ALLOW_SANDBOX_SENDER;
+      delete process.env.RESEND_TEST_RECIPIENT_EMAIL;
+      delete process.env.APP_URL;
+      delete process.env.PUBLIC_API_URL;
+      delete process.env.API_BASE_URL;
+      delete process.env.RENDER_EXTERNAL_URL;
+      delete process.env.CLIENT_URL;
+      mockResendSend.mockClear();
+      resetResendClient();
+    });
+
+    afterEach(() => {
+      process.env = savedEnv;
+      resetResendClient();
+      if (tempDir && fs.existsSync(tempDir)) {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('builds canonical absolute receipt link with valid ObjectId, omits API download attachments, and keeps local filePath attachment', async () => {
+      const validFileId = new mongoose.Types.ObjectId('672f00000000000000008001');
+      mockResendSend.mockResolvedValueOnce({ data: { id: 're_p8_1' }, error: null });
+
+      const r1 = await sendPaymentReceiptEmail(
+        { firstName: 'Alice <script>', email: 'alice@example.test' },
+        { _id: 'pay_1', type: 'monthly_rent', amount: 15000, paymentDate: '2026-12-01' },
+        { name: 'Sunrise "A" Apt' },
+        { fileId: validFileId }
+      );
+      expect(r1?.id).toBe('re_p8_1');
+      const mail1 = mockResendSend.mock.calls[0][0];
+      expect(mail1.html).toContain(`href="${validApiBase}/api/files/download/${validFileId}"`);
+      expect(mail1.html).not.toContain('href="null"');
+      expect(mail1.html).not.toContain('or see attached');
+      expect(mail1.html).toContain('Alice &lt;script&gt;');
+      expect(mail1.attachments).toBeUndefined();
+
+      // Local filePath attachment still works end-to-end through emailProvider fs.readFile
+      const tmpPdf = path.join(tempDir, 'receipt.pdf');
+      fs.writeFileSync(tmpPdf, Buffer.from('%PDF-1.4'));
+      mockResendSend.mockResolvedValueOnce({ data: { id: 're_p8_2' }, error: null });
+      const r2 = await sendPaymentReceiptEmail(
+        { firstName: 'Alice', email: 'alice@example.test' },
+        { _id: 'pay_2', type: 'monthly_rent', amount: 15000 },
+        { name: 'Sunrise Apt' },
+        { fileId: validFileId.toString(), filePath: tmpPdf }
+      );
+      expect(r2?.id).toBe('re_p8_2');
+      const mail2 = mockResendSend.mock.calls[1][0];
+      expect(mail2.html).toContain('or see attached');
+      expect(mail2.attachments).toHaveLength(1);
+      expect(mail2.attachments[0].filename).toBe('invoice_pay_2.pdf');
+      expect(Buffer.isBuffer(mail2.attachments[0].content)).toBe(true);
+    });
+
+    it('renders safe fallback text (never href="null", raw bucket URLs, or crashes) for missing/invalid fileId and uploadResult', async () => {
+      const badInputs = [
+        null,
+        undefined,
+        {},
+        { fileId: null },
+        { fileId: 'null' },
+        { fileId: 'undefined' },
+        { fileId: '123456789012' },
+        { fileId: 'https://tms-bucket.r2.cloudflarestorage.com/secret.pdf' },
+        { fileId: 'file1' },
+      ];
+
+      for (let i = 0; i < badInputs.length; i += 1) {
+        mockResendSend.mockResolvedValueOnce({ data: { id: `re_p8_bad_${i}` }, error: null });
+        const res = await sendPaymentReceiptEmail(
+          { firstName: 'Bob', email: 'bob@example.test' },
+          { _id: 'pay_bad', type: 'monthly_rent', amount: 5000 },
+          { name: 'Oak Apt' },
+          badInputs[i]
+        );
+        expect(res?.id).toBe(`re_p8_bad_${i}`);
+        const mail = mockResendSend.mock.calls[i][0];
+        expect(mail.html).not.toContain('<a href=');
+        expect(mail.html).not.toContain('href="null"');
+        expect(mail.html).not.toContain('href="undefined"');
+        expect(mail.html).not.toContain('cloudflarestorage.com');
+        expect(mail.html).toContain('Receipt document is currently unavailable');
+        expect(mail.attachments).toBeUndefined();
+      }
+    });
+
+    it('uses FRONTEND_BASE_URL (not nonexistent config.FRONTEND_URL), escapes HTML, and omits unsafe non-http(s) action links', async () => {
+      mockResendSend
+        .mockResolvedValueOnce({ data: { id: 're_p8_f1' }, error: null })
+        .mockResolvedValueOnce({ data: { id: 're_p8_f2' }, error: null })
+        .mockResolvedValueOnce({ data: { id: 're_p8_f3' }, error: null })
+        .mockResolvedValueOnce({ data: { id: 're_p8_f4' }, error: null });
+
+      await sendPaymentFailedEmail({ firstName: '<b>Dan</b>', email: 'dan@example.test' }, 12000, 'Declined <err>');
+      expect(mockResendSend.mock.calls[0][0].html).toContain(`href="${validFrontendBase}/dashboard"`);
+      expect(mockResendSend.mock.calls[0][0].html).not.toContain('localhost:3000');
+      expect(mockResendSend.mock.calls[0][0].html).toContain('Declined &lt;err&gt;');
+      expect(mockResendSend.mock.calls[0][0].html).toContain('&lt;b&gt;Dan&lt;/b&gt;');
+
+      await sendLateFeeAppliedEmail(
+        { firstName: 'Dan', email: 'dan@example.test' },
+        { amount: 12000, dueDate: '2026-12-01' },
+        { name: 'Oak & Pine' },
+        600
+      );
+      expect(mockResendSend.mock.calls[1][0].html).toContain(`href="${validFrontendBase}/payments"`);
+      expect(mockResendSend.mock.calls[1][0].html).toContain('Oak &amp; Pine');
+
+      await sendRentReminderEmail(
+        { firstName: 'Dan', email: 'dan@example.test' },
+        { amount: 12000, dueDate: '2026-12-01' },
+        { name: 'Oak Apt' }
+      );
+      expect(mockResendSend.mock.calls[2][0].html).toContain(`href="${validFrontendBase}/payments"`);
+
+      process.env.FRONTEND_BASE_URL = 'javascript:alert(1)';
+      await sendPaymentFailedEmail({ firstName: 'Dan', email: 'dan@example.test' }, 12000, 'Declined');
+      expect(mockResendSend.mock.calls[3][0].html).not.toContain('javascript:');
+      expect(mockResendSend.mock.calls[3][0].html).not.toContain('<a href=');
     });
   });
 });

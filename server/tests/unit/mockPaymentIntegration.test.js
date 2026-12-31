@@ -54,6 +54,14 @@ const mockFileService = {
   generateLocalOneTimeToken: jest.fn().mockReturnValue('mock_token'),
   verifyLocalOneTimeToken: jest.fn().mockReturnValue(true),
   generateSecureS3Url: jest.fn().mockResolvedValue('http://mock/url'),
+  generateCloudSignedUrl: jest.fn().mockResolvedValue('http://mock/url'),
+  resolveStoredRecordProvider: jest.fn().mockReturnValue({ provider: 'legacy', bucket: null, key: null, explicit: false }),
+  resolveVerifiedLegacyOwner: jest.fn().mockResolvedValue({ status: 'not_found' }),
+  objectExistsInCloud: jest.fn().mockResolvedValue(false),
+  getS3Client: jest.fn().mockReturnValue(null),
+  getR2Client: jest.fn().mockReturnValue(null),
+  setS3Client: jest.fn(),
+  setR2Client: jest.fn(),
   verifyFileAccessPermission: jest.fn().mockResolvedValue(true),
 };
 

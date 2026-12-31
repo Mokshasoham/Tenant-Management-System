@@ -970,7 +970,7 @@ export const signLease = asyncHandler(async (req, res) => {
   }
 
   // Verify user is the tenant associated with the lease
-  const user = await User.findById(req.user.userId).select('email kycDocuments firstName lastName phone');
+  const user = await User.findById(req.user.userId).select('email kycDocuments kycFileIds firstName lastName phone');
   if (!user) {
     throw new AppError('User not found', 404);
   }
@@ -1007,7 +1007,9 @@ export const signLease = asyncHandler(async (req, res) => {
   }
 
   // ── Guard 3: At least one KYC document must be uploaded ──
-  if (!user.kycDocuments || user.kycDocuments.length === 0) {
+  const hasKycDocs = (Array.isArray(user.kycDocuments) && user.kycDocuments.filter(Boolean).length > 0) ||
+    (Array.isArray(user.kycFileIds) && user.kycFileIds.filter(Boolean).length > 0);
+  if (!hasKycDocs) {
     throw new AppError(
       'Please upload at least one identity document (KYC) before signing the lease.',
       400
@@ -1163,7 +1165,7 @@ export const getLeaseChecklist = asyncHandler(async (req, res) => {
   const lease = await Lease.findById(id).populate('property');
   if (!lease) throw new AppError('Lease not found', 404);
 
-  const user = await User.findById(req.user.userId).select('firstName lastName phone kycDocuments email');
+  const user = await User.findById(req.user.userId).select('firstName lastName phone kycDocuments kycFileIds email');
   if (!user) throw new AppError('User not found', 404);
 
   const tenants = await Tenant.find({ email: user.email });
@@ -1175,8 +1177,20 @@ export const getLeaseChecklist = asyncHandler(async (req, res) => {
   // Item 1: Profile completeness
   const profileComplete = !!(user.firstName && user.lastName && user.phone);
 
-  // Item 2: KYC/Identity document uploaded
-  const kycComplete = !!(user.kycDocuments && user.kycDocuments.length > 0);
+  // Item 2: KYC/Identity document uploaded (count across both legacy kycDocuments and kycFileIds without duplicates)
+  const kycLegacy = Array.isArray(user.kycDocuments) ? user.kycDocuments.filter(Boolean) : [];
+  const kycIds = Array.isArray(user.kycFileIds) ? user.kycFileIds.filter(Boolean) : [];
+  const kycDocSet = new Set([
+    ...kycLegacy.map((d) => {
+      if (typeof d === 'string' && d.includes('/api/files/download/')) {
+        return `/api/files/download/${d.split('/api/files/download/')[1].split('?')[0].trim()}`;
+      }
+      return d;
+    }),
+    ...kycIds.map((fid) => `/api/files/download/${fid}`),
+  ]);
+  const kycDocCount = kycDocSet.size;
+  const kycComplete = kycDocCount > 0;
 
   // Item 3: Security deposit paid
   const relatedBooking = await Booking.findOne({
@@ -1207,7 +1221,7 @@ export const getLeaseChecklist = asyncHandler(async (req, res) => {
       meta: {
         depositAmount,
         bookingId: relatedBooking?._id || null,
-        kycDocCount: user.kycDocuments?.length || 0,
+        kycDocCount,
         signedAt: lease.signedAt || null,
       },
     },

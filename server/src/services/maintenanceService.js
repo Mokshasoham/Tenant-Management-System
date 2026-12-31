@@ -7,7 +7,9 @@
 
 import mongoose from 'mongoose';
 import maintenanceRepository from '../repositories/maintenanceRepository.js';
-import storageProvider from '../platform/storage/storageProvider.js';
+import path from 'path';
+import FileMetadata from '../models/FileMetadata.js';
+import { uploadFileBuffer, deleteFileFromStorage } from './fileService.js';
 import eventBus from '../platform/events/eventBus.js';
 import reminderQueue from '../modules/reminders/queue/reminderQueue.js';
 import NotificationService from './NotificationService.js';
@@ -460,31 +462,70 @@ export class MaintenanceService {
       throw new AppError('Maximum 10 attachments allowed per maintenance request', 400);
     }
 
-    const uploadedRecords = [];
-
+    // Validate sizes before uploading any file
     for (const file of files) {
       if (file.size > 20 * 1024 * 1024) {
         throw new AppError(`File '${file.originalname}' exceeds 20MB limit`, 400);
       }
+    }
 
-      const filename = `maint_${ticketId}_${Date.now()}_${file.originalname.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
-      const uploadResult = await storageProvider.upload(
-        file.buffer,
-        filename,
-        file.mimetype,
-        'maintenance'
-      );
+    // Atomic batching: upload all first -> track newly created -> append each -> rollback new on any failure
+    const uploadedRecords = [];
+    const newlyCreatedFiles = [];
 
-      const attachmentData = {
-        url: uploadResult.url,
-        filename: file.originalname,
-        mimeType: file.mimetype,
-        fileSizeBytes: file.size,
-        uploadedAt: new Date()
-      };
+    try {
+      for (const file of files) {
+        const filename = `maint_${ticketId}_${Date.now()}_${file.originalname.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
+        const uploadResult = await uploadFileBuffer({
+          buffer: file.buffer,
+          filename,
+          mimeType: file.mimetype,
+          category: 'maintenance',
+          uploaderId: request.requestedBy || null,
+          relatedEntityId: request._id || ticketId,
+          relatedModelName: 'Maintenance',
+        });
 
-      await maintenanceRepository.appendAttachment(ticketId, attachmentData);
-      uploadedRecords.push(attachmentData);
+        if (uploadResult && !uploadResult._isDeduplicated && uploadResult.key) {
+          newlyCreatedFiles.push({
+            key: uploadResult.key,
+            filename: path.basename(uploadResult.key),
+            storageProvider: uploadResult.storageProvider,
+            storageBucket: uploadResult.storageBucket || null,
+            url: uploadResult.url,
+          });
+        }
+
+        uploadedRecords.push({
+          fileId: uploadResult._id,
+          url: uploadResult.url,
+          filename: file.originalname,
+          mimeType: file.mimetype,
+          fileSizeBytes: file.size,
+          storageProvider: uploadResult.storageProvider,
+          storageBucket: uploadResult.storageBucket || null,
+          storageKey: uploadResult.key || null,
+          uploadedAt: new Date()
+        });
+      }
+
+      for (const attachmentData of uploadedRecords) {
+        await maintenanceRepository.appendAttachment(ticketId, attachmentData);
+      }
+    } catch (err) {
+      for (const item of newlyCreatedFiles) {
+        try {
+          await deleteFileFromStorage(item.key, item.filename, {
+            storageProvider: item.storageProvider,
+            storageBucket: item.storageBucket,
+            url: item.url,
+            forceMetadataCleanup: true, // Strictly pre-commit rollback
+          });
+        } catch (rollbackErr) {
+          logger.error(`[MaintenanceService Rollback] Failed to clean up ${item.key} (provider=${item.storageProvider}, bucket=${item.storageBucket}): ${rollbackErr.message}`);
+        }
+      }
+      throw err;
     }
 
     await this.publishEvents('maintenance.attachment.uploaded', {
@@ -497,18 +538,65 @@ export class MaintenanceService {
   }
 
   /**
-   * Deletes an attachment from a maintenance request.
+   * Deletes an attachment from a maintenance request using exact fileId or canonical URL match.
+   * Fails closed (409) when FileMetadata is missing; never silently swallows deletion errors.
    */
-  async deleteAttachment(ticketId, attachmentUrl) {
+  async deleteAttachment(ticketId, attachmentUrl, fileId = null) {
+    if (!fileId && !attachmentUrl) {
+      throw new AppError('fileId or attachmentUrl is required', 400);
+    }
+    if (fileId && !mongoose.Types.ObjectId.isValid(fileId)) {
+      throw new AppError('Invalid fileId format', 400);
+    }
+
     const request = await maintenanceRepository.findById(ticketId);
     if (!request) throw new AppError('Maintenance request not found', 404);
 
-    const attachment = request.attachments?.find(a => a.url === attachmentUrl);
-    if (attachment) {
-      await storageProvider.delete(attachment.filename || attachmentUrl.split('/').pop(), 'maintenance').catch(() => {});
+    const attachments = Array.isArray(request.attachments) ? request.attachments : [];
+    const matched = attachments.filter((a) => {
+      if (fileId) {
+        const aFileId = a?.fileId ? String(a.fileId) : '';
+        const canonicalUrl = `/api/files/download/${String(fileId)}`;
+        return aFileId === String(fileId) || a?.url === canonicalUrl;
+      }
+      return typeof attachmentUrl === 'string' && attachmentUrl.length > 0 && a?.url === attachmentUrl;
+    });
+
+    if (matched.length === 0) {
+      throw new AppError('Attachment not found in this ticket', 404);
+    }
+    if (matched.length > 1) {
+      throw new AppError('Multiple attachments matched; specify fileId to delete safely.', 409);
     }
 
-    return await maintenanceRepository.deleteAttachment(ticketId, attachmentUrl);
+    const attachment = matched[0];
+    const rawFileId = fileId
+      || attachment.fileId
+      || (attachment.url?.includes('/api/files/download/')
+        ? attachment.url.split('/api/files/download/')[1]?.split('?')[0]?.trim()
+        : null);
+
+    let meta = null;
+    if (rawFileId && mongoose.Types.ObjectId.isValid(rawFileId)) {
+      meta = await FileMetadata.findById(rawFileId);
+    } else if (attachment.url) {
+      meta = await FileMetadata.findOne({ url: attachment.url });
+    }
+
+    if (!meta) {
+      logger.error(`[MaintenanceService] Missing FileMetadata for ticket ${ticketId}, fileId=${rawFileId || 'none'}. Refusing delete to preserve attachment reference.`);
+      throw new AppError('Cannot delete attachment: file metadata not found; ticket reference preserved for recovery.', 409);
+    }
+
+    const cleanName = meta.key ? path.basename(meta.key) : meta.filename;
+    // Propagate cloud delete failures so attachment reference and metadata stay intact
+    await deleteFileFromStorage(meta.key, cleanName, {
+      storageProvider: meta.storageProvider,
+      storageBucket: meta.storageBucket,
+      url: meta.url,
+    });
+
+    return await maintenanceRepository.deleteAttachment(ticketId, attachment.url);
   }
 
   /**

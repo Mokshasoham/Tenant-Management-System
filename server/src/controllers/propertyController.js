@@ -920,7 +920,13 @@ export const uploadPropertyMedia = asyncHandler(async (req, res) => {
           });
 
           if (uploadResult && !uploadResult._isDeduplicated) {
-            newlyCreatedFiles.push({ key: uploadResult.key, fileId: uploadResult._id });
+            newlyCreatedFiles.push({
+              key: uploadResult.key,
+              fileId: uploadResult._id,
+              storageProvider: uploadResult.storageProvider,
+              storageBucket: uploadResult.storageBucket,
+              url: uploadResult.url,
+            });
           }
         } else if (file.buffer) {
           // Fallback compatibility for unit-test fixtures providing in-memory buffers
@@ -951,7 +957,13 @@ export const uploadPropertyMedia = asyncHandler(async (req, res) => {
           });
 
           if (uploadResult && !uploadResult._isDeduplicated) {
-            newlyCreatedFiles.push({ key: uploadResult.key, fileId: uploadResult._id });
+            newlyCreatedFiles.push({
+              key: uploadResult.key,
+              fileId: uploadResult._id,
+              storageProvider: uploadResult.storageProvider,
+              storageBucket: uploadResult.storageBucket,
+              url: uploadResult.url,
+            });
           }
         } else {
           throw new AppError('Invalid file: neither file path nor buffer is present', 400);
@@ -978,7 +990,13 @@ export const uploadPropertyMedia = asyncHandler(async (req, res) => {
           });
 
           if (uploadResult && !uploadResult._isDeduplicated) {
-            newlyCreatedFiles.push({ key: uploadResult.key, fileId: uploadResult._id });
+            newlyCreatedFiles.push({
+              key: uploadResult.key,
+              fileId: uploadResult._id,
+              storageProvider: uploadResult.storageProvider,
+              storageBucket: uploadResult.storageBucket,
+              url: uploadResult.url,
+            });
           }
         } else if (file.buffer) {
           sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
@@ -995,7 +1013,13 @@ export const uploadPropertyMedia = asyncHandler(async (req, res) => {
           });
 
           if (uploadResult && !uploadResult._isDeduplicated) {
-            newlyCreatedFiles.push({ key: uploadResult.key, fileId: uploadResult._id });
+            newlyCreatedFiles.push({
+              key: uploadResult.key,
+              fileId: uploadResult._id,
+              storageProvider: uploadResult.storageProvider,
+              storageBucket: uploadResult.storageBucket,
+              url: uploadResult.url,
+            });
           }
         } else {
           throw new AppError('Invalid file: neither file path nor buffer is present', 400);
@@ -1055,10 +1079,17 @@ export const uploadPropertyMedia = asyncHandler(async (req, res) => {
     for (const item of newlyCreatedFiles) {
       try {
         if (item.key) {
-          await deleteFileFromStorage(item.key);
+          await deleteFileFromStorage(item.key, path.basename(item.key), {
+            storageProvider: item.storageProvider,
+            storageBucket: item.storageBucket,
+            url: item.url,
+            forceMetadataCleanup: true, // Strictly pre-commit upload rollback
+          });
         }
       } catch (rollbackErr) {
-        logger.error(`[uploadPropertyMedia Rollback] Failed to clean up file ${item.key}: ${rollbackErr.message}`);
+        logger.error(
+          `[uploadPropertyMedia Rollback] Failed to clean up file ${item.key} (provider=${item.storageProvider || 'unknown'}, bucket=${item.storageBucket || 'none'}): ${rollbackErr.message}`
+        );
       }
     }
     throw err;

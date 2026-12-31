@@ -150,6 +150,15 @@ export const downloadExportJobArtifact = asyncHandler(async (req, res) => {
     });
   }
 
+  const isExpired = job.status === 'expired'
+    || (job.expiresAt && Date.now() >= new Date(job.expiresAt).getTime());
+  if (isExpired) {
+    return res.status(410).json({
+      success: false,
+      error: { code: 'EXPORT_EXPIRED', message: 'Export has expired and is no longer available for download.' }
+    });
+  }
+
   if (job.status !== 'completed' || !job.downloadUrl) {
     return res.status(400).json({
       success: false,

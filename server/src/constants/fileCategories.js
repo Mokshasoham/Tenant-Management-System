@@ -14,6 +14,7 @@ export const FILE_CATEGORIES = {
   VERIFICATION: 'verification',
   INSPECTIONS: 'inspections',
   FEEDBACK: 'feedback',
+  REPORTS: 'reports',
 };
 
 export const ALLOWED_FILE_CATEGORIES = Object.values(FILE_CATEGORIES);

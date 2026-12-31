@@ -6,12 +6,62 @@
  * export them via ExportManager, and deliver via ReminderEmailService.
  */
 
+import mongoose from 'mongoose';
 import { Scheduler } from '../../../platform/scheduler/Scheduler.js';
 import reportService from './ReportService.js';
 import exportManager from '../exporters/ExportManager.js';
 import reminderEmailService from '../../reminders/services/reminderEmailService.js';
 import SavedReport from '../models/SavedReport.js';
+import config from '../../../config/config.js';
 import logger from '../../../platform/logging/logger.js';
+
+const escapeHtml = (value) =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+const normalizeValidObjectId = (fileId) => {
+  if (!fileId) return null;
+  if (fileId instanceof mongoose.Types.ObjectId) return fileId.toHexString();
+  if (typeof fileId === 'string') {
+    const trimmed = fileId.trim();
+    return /^[a-fA-F0-9]{24}$/.test(trimmed) ? trimmed : null;
+  }
+  if (typeof fileId === 'object' && typeof fileId.toHexString === 'function') {
+    const hex = fileId.toHexString();
+    return /^[a-fA-F0-9]{24}$/.test(hex) ? hex : null;
+  }
+  return null;
+};
+
+const resolveApiBaseUrl = () => {
+  const candidate =
+    process.env.APP_URL
+    || process.env.BASE_URL
+    || process.env.PUBLIC_API_URL
+    || process.env.API_BASE_URL
+    || process.env.RENDER_EXTERNAL_URL
+    || config.BASE_URL;
+  if (!candidate || typeof candidate !== 'string') return null;
+  try {
+    const parsed = new URL(candidate.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return null;
+  }
+};
+
+const buildSafeReportDownloadLink = (exportResult) => {
+  const validId = normalizeValidObjectId(exportResult?.fileId);
+  if (!validId) return null;
+  const apiBase = resolveApiBaseUrl();
+  if (!apiBase) return null;
+  return `${apiBase}/api/files/download/${validId}`;
+};
 
 export class ScheduledReportScheduler extends Scheduler {
   constructor() {
@@ -55,11 +105,20 @@ export class ScheduledReportScheduler extends Scheduler {
         });
 
         if (reportConfig.createdBy?.email) {
+          const safeReportLink = buildSafeReportDownloadLink(exportResult);
+          const safeFirstName = escapeHtml(reportConfig.createdBy.firstName || 'User');
+          const safeReportName = escapeHtml(reportConfig.name || 'Scheduled Report');
+          const safeFormatLabel = escapeHtml(String(format).toUpperCase());
+          const downloadHtml = safeReportLink
+            ? `<p><a href="${escapeHtml(safeReportLink)}">Download ${safeFormatLabel} Report</a></p>`
+            : `<p><span style="color: #6b7280;">Report download link is currently unavailable. Please log in to your dashboard to view reports.</span></p>`;
+          const emailBody = `<p>Hello ${safeFirstName},</p><p>Your scheduled report <strong>${safeReportName}</strong> is ready.</p>${downloadHtml}`;
+
           if (typeof reminderEmailService.sendEmail === 'function') {
             await reminderEmailService.sendEmail({
               to: reportConfig.createdBy.email,
               subject: `[Scheduled Report] ${reportConfig.name}`,
-              body: `<p>Hello ${reportConfig.createdBy.firstName || 'User'},</p><p>Your scheduled report <strong>${reportConfig.name}</strong> is attached and ready for download.</p><p><a href="${exportResult.downloadUrl}">Download ${format.toUpperCase()} Report</a></p>`,
+              body: emailBody,
               templateId: 'scheduled_report'
             });
           } else if (typeof reminderEmailService.sendReminderEmail === 'function') {
@@ -67,9 +126,9 @@ export class ScheduledReportScheduler extends Scheduler {
               recipientEmail: reportConfig.createdBy.email,
               template: {
                 subject: `[Scheduled Report] ${reportConfig.name}`,
-                body: `<p>Hello ${reportConfig.createdBy.firstName || 'User'},</p><p>Your scheduled report <strong>${reportConfig.name}</strong> is attached and ready for download.</p><p><a href="${exportResult.downloadUrl}">Download ${format.toUpperCase()} Report</a></p>`
+                body: emailBody
               },
-              payload: { reportName: reportConfig.name, downloadUrl: exportResult.downloadUrl }
+              payload: { reportName: reportConfig.name, downloadUrl: safeReportLink || null }
             });
           }
 

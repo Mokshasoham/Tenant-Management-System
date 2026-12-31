@@ -63,7 +63,8 @@ const unitTestSuites = [
   'tests/unit/generateLeasePdfAuthorization.test.js',
   'tests/unit/leaseReadAuthorization.test.js',
   'tests/unit/stagingMongoFileStorage.test.js',
-  'tests/unit/passwordResetAndRateLimit.test.js'
+  'tests/unit/passwordResetAndRateLimit.test.js',
+  'tests/unit/hybridStorage.test.js'
 ];
 
 const passthroughArgs = process.argv.slice(2);

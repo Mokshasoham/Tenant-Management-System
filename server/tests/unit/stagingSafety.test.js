@@ -305,6 +305,11 @@ describe('TMS Staging Safety & Mock Payments Enforcement Test Suite', () => {
       process.env.MONGODB_URI = 'mongodb://localhost:27017/test-staging';
       process.env.JWT_SECRET = 'test_super_secret_jwt_key_that_is_long_enough_12345';
       process.env.EMAIL_ENABLED = 'false';
+      process.env.STORAGE_PROVIDER = 'r2';
+      process.env.R2_ACCOUNT_ID = 'cfacct123456';
+      process.env.R2_BUCKET_NAME = 'tms-staging-r2-private';
+      process.env.R2_ACCESS_KEY_ID = 'r2_test_access_key_placeholder';
+      process.env.R2_SECRET_ACCESS_KEY = 'r2_test_secret_key_placeholder';
 
       expect(() => validateEnv()).not.toThrow();
       expect(isMockPaymentsEnabled()).toBe(false);

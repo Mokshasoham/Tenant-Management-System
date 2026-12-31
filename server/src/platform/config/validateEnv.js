@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import { validateProductionSecurityConfig } from '../security/productionSecurityValidator.js';
+import { validateStagingStorageConfig } from './storage.js';
 dotenv.config();
 
 /**
@@ -63,6 +64,9 @@ export const validateEnv = () => {
   if (missingOptional.length > 0) {
     console.log(`[WARN] Missing optional configuration parameters: ${missingOptional.join(', ')}`);
   }
+
+  // Staging-only storage validation (does not alter productionSecurityValidator.js)
+  validateStagingStorageConfig(process.env);
 
   // Production security validation
   validateProductionSecurityConfig();

@@ -26,6 +26,33 @@ import qrcode from 'qrcode';
 
 const client = new OAuth2Client(config.GOOGLE_CLIENT_ID);
 
+const mergeKycDocuments = (userObj, protocol, host) => {
+  const hasLegacy = Array.isArray(userObj.kycDocuments);
+  const hasFileIds = Array.isArray(userObj.kycFileIds);
+  if (!hasLegacy && !hasFileIds) {
+    return undefined;
+  }
+
+  const normalize = (doc) => {
+    if (typeof doc !== 'string') return '';
+    const trimmed = doc.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    return `${protocol}://${host}${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
+  };
+
+  const legacyUrls = hasLegacy ? userObj.kycDocuments.map(normalize).filter(Boolean) : [];
+  const fileIdUrls = hasFileIds
+    ? userObj.kycFileIds
+        .map((fileId) => (fileId ? `${protocol}://${host}/api/files/download/${fileId}` : ''))
+        .filter(Boolean)
+    : [];
+
+  return Array.from(new Set([...legacyUrls, ...fileIdUrls]));
+};
+
 const resolveUserUrls = (user, req) => {
   if (!user) return user;
   const userObj = user.toObject ? user.toObject() : user;
@@ -43,15 +70,9 @@ const resolveUserUrls = (user, req) => {
       : `${fullAvatar}?v=${versionParam}`;
   }
 
-  if (userObj.kycFileIds && userObj.kycFileIds.length > 0) {
-    userObj.kycDocuments = userObj.kycFileIds.map(fileId => `${protocol}://${host}/api/files/download/${fileId}`);
-  } else if (userObj.kycDocuments && userObj.kycDocuments.length > 0) {
-    userObj.kycDocuments = userObj.kycDocuments.map(doc => {
-      if (doc && !doc.startsWith('http')) {
-        return `${protocol}://${host}/${doc.startsWith('/') ? '' : '/'}${doc}`;
-      }
-      return doc;
-    });
+  const mergedKycDocuments = mergeKycDocuments(userObj, protocol, host);
+  if (mergedKycDocuments !== undefined) {
+    userObj.kycDocuments = mergedKycDocuments;
   }
   return userObj;
 };
@@ -486,41 +507,57 @@ export const updateProfile = asyncHandler(async (req, res) => {
 });
 
 const cleanupPreviousAvatar = async (previousAvatar, userId) => {
-  if (!previousAvatar || typeof previousAvatar !== 'string') return;
+  if (!previousAvatar || typeof previousAvatar !== 'string') return null;
 
-  try {
-    if (previousAvatar.includes('/api/files/download/')) {
-      const rawFileId = previousAvatar.split('/api/files/download/')[1]?.split('?')[0]?.trim();
-      if (rawFileId && mongoose.Types.ObjectId.isValid(rawFileId)) {
-        const meta = await FileMetadata.findOne({
-          _id: rawFileId,
-          uploader: userId,
-          category: FILE_CATEGORIES.AVATARS
-        });
-        if (meta?.key) {
-          await deleteFileFromStorage(meta.key, path.basename(meta.key));
-        }
-        return;
-      }
-    }
-
-    if (previousAvatar.includes('/api/files/access/')) {
-      const rawName = previousAvatar.split('/api/files/access/')[1]?.split('?')[0]?.trim();
-      const cleanName = rawName ? path.basename(rawName) : null;
-      if (!cleanName || cleanName === '.' || cleanName === '..') return;
-
-      const key = `avatars/${cleanName}`;
-      const existingMeta = await FileMetadata.findOne({
-        $or: [{ key }, { url: `/api/files/access/${cleanName}` }]
+  if (previousAvatar.includes('/api/files/download/')) {
+    const rawFileId = previousAvatar.split('/api/files/download/')[1]?.split('?')[0]?.trim();
+    if (rawFileId && mongoose.Types.ObjectId.isValid(rawFileId)) {
+      const meta = await FileMetadata.findOne({
+        _id: rawFileId,
+        uploader: userId,
+        category: FILE_CATEGORIES.AVATARS
       });
-      if (existingMeta && existingMeta.uploader && String(existingMeta.uploader) !== String(userId)) {
-        return;
+      if (meta?.key) {
+        await deleteFileFromStorage(meta.key, path.basename(meta.key), {
+          storageProvider: meta.storageProvider,
+          storageBucket: meta.storageBucket,
+          url: meta.url,
+        });
+        return {
+          storageProvider: meta.storageProvider || null,
+          storageBucket: meta.storageBucket || null,
+          key: meta.key,
+        };
       }
-      await deleteFileFromStorage(key, cleanName);
+      return null;
     }
-  } catch (delErr) {
-    logger.warn(`Failed to delete previous avatar storage file: ${delErr.message}`);
   }
+
+  if (previousAvatar.includes('/api/files/access/')) {
+    const rawName = previousAvatar.split('/api/files/access/')[1]?.split('?')[0]?.trim();
+    const cleanName = rawName ? path.basename(rawName) : null;
+    if (!cleanName || cleanName === '.' || cleanName === '..') return null;
+
+    const key = `avatars/${cleanName}`;
+    const existingMeta = await FileMetadata.findOne({
+      $or: [{ key }, { url: `/api/files/access/${cleanName}` }]
+    });
+    if (existingMeta && existingMeta.uploader && String(existingMeta.uploader) !== String(userId)) {
+      return null;
+    }
+    await deleteFileFromStorage(key, cleanName, existingMeta ? {
+      storageProvider: existingMeta.storageProvider,
+      storageBucket: existingMeta.storageBucket,
+      url: existingMeta.url,
+    } : {});
+    return {
+      storageProvider: existingMeta?.storageProvider || null,
+      storageBucket: existingMeta?.storageBucket || null,
+      key,
+    };
+  }
+
+  return null;
 };
 
 export const uploadAvatar = asyncHandler(async (req, res) => {
@@ -560,14 +597,29 @@ export const uploadAvatar = asyncHandler(async (req, res) => {
     logger.error(`[Avatar Upload Error] Database update failed. Rolling back uploaded avatar ${uploadResult.key}:`, updateErr);
     if (!uploadResult._isDeduplicated) {
       const cleanUploadName = uploadResult.key ? uploadResult.key.split('/').pop() : uploadResult.filename;
-      await deleteFileFromStorage(uploadResult.key, cleanUploadName);
+      try {
+        await deleteFileFromStorage(uploadResult.key, cleanUploadName, {
+          storageProvider: uploadResult.storageProvider,
+          storageBucket: uploadResult.storageBucket,
+          url: uploadResult.url,
+          forceMetadataCleanup: true, // Strictly pre-commit rollback after User DB update failure
+        });
+      } catch (rollbackErr) {
+        logger.error(
+          `[Avatar Upload Rollback] Failed to clean up ${uploadResult.key} (provider=${uploadResult.storageProvider || 'unknown'}, bucket=${uploadResult.storageBucket || 'none'}): ${rollbackErr.message}`
+        );
+      }
     }
     throw new AppError('Failed to update profile avatar. Upload rolled back.', 500);
   }
 
-  // Clean up previous storage file ONLY AFTER successful database update
+  // Clean up previous storage file ONLY AFTER successful database update (best-effort)
   if (previousAvatar && previousAvatar !== uploadResult.url) {
-    await cleanupPreviousAvatar(previousAvatar, req.user.userId);
+    try {
+      await cleanupPreviousAvatar(previousAvatar, req.user.userId);
+    } catch (delErr) {
+      logger.warn(`Failed to delete previous avatar storage file: ${delErr.message}`);
+    }
   }
 
   // Audit Log
@@ -597,13 +649,21 @@ export const deleteAvatar = asyncHandler(async (req, res) => {
   }
 
   const previousAvatar = existingUser.avatar;
-  await cleanupPreviousAvatar(previousAvatar, req.user.userId);
+  const deletedInfo = await cleanupPreviousAvatar(previousAvatar, req.user.userId);
 
-  const user = await User.findByIdAndUpdate(
-    req.user.userId,
-    { avatar: null },
-    { new: true }
-  );
+  let user;
+  try {
+    user = await User.findByIdAndUpdate(
+      req.user.userId,
+      { avatar: null },
+      { new: true }
+    );
+  } catch (dbErr) {
+    logger.error(
+      `[Avatar Delete Error] User DB update failed after storage deletion (provider=${deletedInfo?.storageProvider || 'unknown'}, bucket=${deletedInfo?.storageBucket || 'none'}, key=${deletedInfo?.key || 'none'}): ${dbErr.message}`
+    );
+    throw new AppError('Avatar was removed from storage, but profile update failed. Contact support with recovery details if needed.', 500);
+  }
 
   // Audit Log
   try {

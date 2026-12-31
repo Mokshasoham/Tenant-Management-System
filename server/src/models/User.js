@@ -322,18 +322,35 @@ userSchema.post('deleteOne', { document: true, query: false }, async function ()
     const FileMetadata = mongoose.model('FileMetadata');
     const ProfileAudit = mongoose.model('ProfileAudit');
     const { deleteFileFromStorage } = await import('../services/fileService.js');
-    
-    // Find all FileMetadata records uploaded by this user (KYC, avatars)
+    const path = (await import('path')).default;
+    const seenIds = new Set();
+
+    // Restrict strictly to user-owned files (never delete shared property media, leases, or invoices uploaded by this user)
     const relatedFiles = await FileMetadata.find({
       $or: [
-        { uploader: this._id },
-        { relatedEntity: this._id, relatedModel: 'User' }
+        { relatedEntity: this._id, relatedModel: 'User' },
+        { uploader: this._id, category: { $in: ['kyc', 'avatars'] } },
       ]
     });
     for (const meta of relatedFiles) {
-      const cleanFilename = meta.key ? meta.key.split('/').pop() : meta.filename;
-      await deleteFileFromStorage(meta.key, cleanFilename);
-      await meta.deleteOne();
+      if (!meta || !meta._id) continue;
+      const idKey = String(meta._id);
+      if (seenIds.has(idKey)) continue;
+      seenIds.add(idKey);
+
+      try {
+        const cleanFilename = meta.key ? path.basename(meta.key) : meta.filename;
+        await deleteFileFromStorage(meta.key, cleanFilename, {
+          storageProvider: meta.storageProvider,
+          storageBucket: meta.storageBucket,
+          url: meta.url,
+        });
+      } catch (fileErr) {
+        console.error(
+          `[User.post(deleteOne)] File cleanup failed (fileId=${meta._id}, provider=${meta.storageProvider || 'unknown'}, bucket=${meta.storageBucket || 'none'}, key=${meta.key}):`,
+          fileErr.message
+        );
+      }
     }
 
     // Clean up ProfileAudit logs for this user

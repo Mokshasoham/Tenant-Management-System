@@ -24,6 +24,20 @@ const FileMetadataSchema = new mongoose.Schema(
       required: true,
       unique: true,
     },
+    storageProvider: {
+      type: String,
+      enum: ['mongodb', 'r2', 's3', 'local'],
+      default: undefined,
+      index: true,
+    },
+    storageBucket: {
+      type: String,
+      default: null,
+    },
+    storageRegion: {
+      type: String,
+      default: null,
+    },
     uploader: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
@@ -79,6 +93,11 @@ const FileMetadataSchema = new mongoose.Schema(
     },
     committedAt: {
       type: Date,
+    },
+    expiresAt: {
+      type: Date,
+      default: null,
+      index: true,
     },
   },
   {

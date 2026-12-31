@@ -208,12 +208,30 @@ paymentSchema.post('deleteOne', { document: true, query: false }, async function
   try {
     const FileMetadata = mongoose.model('FileMetadata');
     const { deleteFileFromStorage } = await import('../services/fileService.js');
+    const path = (await import('path')).default;
+    const seenIds = new Set();
+
     // Find all FileMetadata records related to this payment (invoice PDFs)
     const relatedFiles = await FileMetadata.find({ relatedEntity: this._id, relatedModel: 'Payment' });
     for (const meta of relatedFiles) {
-      const cleanFilename = meta.key.split('/').pop();
-      await deleteFileFromStorage(meta.key, cleanFilename);
-      await meta.deleteOne();
+      if (!meta || !meta._id) continue;
+      const idKey = String(meta._id);
+      if (seenIds.has(idKey)) continue;
+      seenIds.add(idKey);
+
+      try {
+        const cleanFilename = meta.key ? path.basename(meta.key) : meta.filename;
+        await deleteFileFromStorage(meta.key, cleanFilename, {
+          storageProvider: meta.storageProvider,
+          storageBucket: meta.storageBucket,
+          url: meta.url,
+        });
+      } catch (fileErr) {
+        console.error(
+          `[Payment.post(deleteOne)] File cleanup failed (fileId=${meta._id}, provider=${meta.storageProvider || 'unknown'}, bucket=${meta.storageBucket || 'none'}, key=${meta.key}):`,
+          fileErr.message
+        );
+      }
     }
   } catch (err) {
     console.error('[Payment.post(deleteOne)] File cleanup error:', err);

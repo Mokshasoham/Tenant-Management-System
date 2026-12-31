@@ -1,11 +1,18 @@
 import FileMetadata from '../models/FileMetadata.js';
 import FileStorage from '../models/FileStorage.js';
 import User from '../models/User.js';
+import ReportAudit from '../modules/reporting/models/ReportAudit.js';
 import {
   verifyFileAccessPermission,
-  generateSecureS3Url,
+  generateCloudSignedUrl,
   generateLocalOneTimeToken,
-  verifyLocalOneTimeToken
+  verifyLocalOneTimeToken,
+  resolveStoredRecordProvider,
+  resolveVerifiedLegacyOwner,
+  getS3Client as getSharedS3Client,
+  getR2Client as getSharedR2Client,
+  setS3Client as setSharedS3Client,
+  setR2Client as setSharedR2Client,
 } from '../services/fileService.js';
 import { verifyToken } from '../utils/jwt.js';
 import { AppError, asyncHandler } from '../utils/errorHandling.js';
@@ -16,22 +23,58 @@ import fs from 'fs';
 import path from 'path';
 import storageConfig from '../platform/config/storage.js';
 import { resolveSafeStoragePath, isPathWithinRoot } from '../platform/storage/storageProvider.js';
-import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
-let s3Client;
-if (process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
-  s3Client = new S3Client({
-    region: process.env.AWS_REGION || 'us-east-1',
-    credentials: {
-      accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-    },
-  });
-}
+export const getS3Client = () => getSharedS3Client();
+export const setS3Client = (client) => { setSharedS3Client(client); };
+export const getR2Client = () => getSharedR2Client();
+export const setR2Client = (client) => { setSharedR2Client(client); };
 
-export const getS3Client = () => s3Client;
-export const setS3Client = (client) => { s3Client = client; };
+const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const sanitizeFilename = (filename) => {
+  if (!filename || typeof filename !== 'string') return 'file';
+  const cleaned = path.basename(filename)
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .trim()
+    .slice(0, 255);
+  return cleaned || 'file';
+};
+
+const resolveLegacyOwnerOr503 = async (fileRecord) => {
+  try {
+    return await resolveVerifiedLegacyOwner(fileRecord, process.env);
+  } catch (err) {
+    if (err instanceof AppError) {
+      throw err;
+    }
+    logger.error(`[FileController] Legacy storage verification failed for fileId ${fileRecord?._id}: ${err.message}`);
+    throw new AppError('Storage provider is temporarily unavailable.', 503);
+  }
+};
+
+const recordDownloadAudit = async (fileRecord, fileId) => {
+  fileRecord.downloadCount = (fileRecord.downloadCount || 0) + 1;
+  fileRecord.lastAccessedAt = new Date();
+  await fileRecord.save();
+  logger.info(`[FileController Auditing] Access logged for fileId: ${fileId}, MIME: ${fileRecord.mimeType}`);
+};
+
+const ensureReportNotExpired = async (fileRecord) => {
+  if (!fileRecord || fileRecord.category !== 'reports') return;
+
+  let expiresAt = fileRecord.expiresAt || null;
+  if (!expiresAt && fileRecord._id) {
+    const audit = await ReportAudit.findOne({ fileId: fileRecord._id }).select('expiresAt').lean();
+    if (audit?.expiresAt) {
+      expiresAt = audit.expiresAt;
+    }
+  }
+
+  if (expiresAt && Date.now() >= new Date(expiresAt).getTime()) {
+    throw new AppError('Export has expired', 410);
+  }
+};
 
 /**
  * Endpoint to obtain a temporary secure signed URL or local fallback URL.
@@ -68,7 +111,7 @@ export const getSignedUrlForFile = asyncHandler(async (req, res) => {
         fileRecord = await FileMetadata.findOne({
           $or: [
             { filename },
-            { key: { $regex: new RegExp(filename + '$') } }
+            { key: { $regex: new RegExp(`${escapeRegex(filename)}$`) } }
           ]
         });
       }
@@ -90,16 +133,46 @@ export const getSignedUrlForFile = asyncHandler(async (req, res) => {
     throw new AppError('Forbidden: You do not have permission to access this file', 403);
   }
 
-  // If S3 is active, generate secure presigned URL
-  if (s3Client && process.env.AWS_S3_BUCKET_NAME) {
-    const signedUrl = await generateSecureS3Url(fileRecord);
-    if (signedUrl) {
-      logger.info(`[FileController] Secure S3 signed URL generated for fileId: ${resolvedFileId}`);
-      return res.status(200).json({ success: true, url: signedUrl });
+  await ensureReportNotExpired(fileRecord);
+
+  // Provider-aware presigned URL generation (strict routing; never blind-redirect legacy MongoDB files)
+  const resolved = resolveStoredRecordProvider(fileRecord, process.env);
+
+  if (resolved.provider === 'r2' || resolved.provider === 's3') {
+    const signedUrl = await generateCloudSignedUrl(fileRecord, { expiresIn: 900, inlineDisposition: true, resolvedProviderInfo: resolved });
+    if (!signedUrl) {
+      throw new AppError(`Storage provider "${resolved.provider}" is currently unavailable.`, 503);
+    }
+    logger.info(`[FileController] Secure ${resolved.provider.toUpperCase()} signed URL generated for fileId: ${resolvedFileId}`);
+    return res.status(200).json({ success: true, url: signedUrl, fileId: resolvedFileId });
+  }
+
+  if (resolved.provider === 'unresolved') {
+    const msg = resolved.source === 'missing_bucket'
+      ? 'File storage bucket could not be verified.'
+      : 'File storage location could not be verified.';
+    throw new AppError(msg, 404);
+  }
+
+  // For legacy records with no explicit storageProvider, run single deterministic owner resolution
+  if (resolved.provider === 'legacy') {
+    const owner = await resolveLegacyOwnerOr503(fileRecord);
+    if (owner.status === 'ambiguous') {
+      throw new AppError('File storage location is ambiguous across multiple providers.', 409);
+    }
+    if (owner.status === 'not_found') {
+      throw new AppError('File binary content not found', 404);
+    }
+    if (owner.provider === 's3') {
+      const s3SignedUrl = await generateCloudSignedUrl(fileRecord, { expiresIn: 900, inlineDisposition: true, resolvedProviderInfo: owner.s3Info });
+      if (!s3SignedUrl) {
+        throw new AppError('Storage provider "s3" is currently unavailable.', 503);
+      }
+      return res.status(200).json({ success: true, url: s3SignedUrl, fileId: resolvedFileId });
     }
   }
 
-  // Local fallback signed URL with a temporary short-lived token
+  // Local / MongoDB fallback signed URL with a temporary short-lived token
   const tempToken = generateLocalOneTimeToken(resolvedFileId.toString(), req.user.userId);
   const protocol = req.headers['x-forwarded-proto'] || req.protocol;
   const host = req.get('host');
@@ -207,27 +280,33 @@ export const downloadFile = asyncHandler(async (req, res) => {
     }
   }
 
-  // Audit access
-  fileRecord.downloadCount += 1;
-  fileRecord.lastAccessedAt = new Date();
-  await fileRecord.save();
+  await ensureReportNotExpired(fileRecord);
 
-  logger.info(`[FileController Auditing] Access logged for fileId: ${fileId}, MIME: ${fileRecord.mimeType}`);
+  const disposition = (req.query?.download === 'true' || req.query?.disposition === 'attachment')
+    ? 'attachment'
+    : 'inline';
 
-  const bucketName = process.env.AWS_S3_BUCKET_NAME || process.env.S3_BUCKET_NAME;
+  const resolved = resolveStoredRecordProvider(fileRecord, process.env);
 
-  // 1. If S3 is active, stream from S3 or redirect
-  if (s3Client && bucketName) {
-    try {
-      const command = new GetObjectCommand({
-        Bucket: bucketName,
-        Key: fileRecord.key,
-      });
-      const s3Url = await getSignedUrl(s3Client, command, { expiresIn: 300 });
-      return res.redirect(s3Url);
-    } catch (err) {
-      logger.error('[FileController S3 Download Error] S3 redirect failed, checking local storages:', err.message);
+  // Strict explicit cloud provider routing (no blind cross-provider fallback)
+  if (resolved.provider === 'r2' || resolved.provider === 's3') {
+    const cloudUrl = await generateCloudSignedUrl(fileRecord, {
+      expiresIn: 300,
+      disposition,
+      resolvedProviderInfo: resolved,
+    });
+    if (!cloudUrl) {
+      throw new AppError(`Storage provider "${resolved.provider}" is currently unavailable.`, 503);
     }
+    await recordDownloadAudit(fileRecord, fileId);
+    return res.redirect(cloudUrl);
+  }
+
+  if (resolved.provider === 'unresolved') {
+    const msg = resolved.source === 'missing_bucket'
+      ? 'File storage bucket could not be verified.'
+      : 'File storage location could not be verified.';
+    throw new AppError(msg, 404);
   }
 
   const cleanFilename = fileRecord.key ? fileRecord.key.split('/').pop() : fileRecord.filename;
@@ -235,38 +314,82 @@ export const downloadFile = asyncHandler(async (req, res) => {
   const safeFilename = path.basename(cleanFilename || '');
   const safeCategory = path.basename(category || '');
 
-  // 2. Check local disk storage with strict path containment
-  let localFilePath = null;
-  try {
-    localFilePath = resolveSafeStoragePath(storageConfig.localPath, safeCategory, safeFilename);
-  } catch (pathErr) {
-    logger.warn(`[FileController Download] Unsafe storage path for fileId ${fileId}: ${pathErr.message}`);
+  // Explicit MongoDB-only routing
+  if (resolved.provider === 'mongodb') {
+    const dbFile = await FileStorage.findOne({ filename: safeFilename });
+    if (dbFile && dbFile.data) {
+      await recordDownloadAudit(fileRecord, fileId);
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Content-Type', fileRecord.mimeType || dbFile.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `${disposition}; filename="${sanitizeFilename(fileRecord.filename || safeFilename)}"`);
+
+      return res.send(dbFile.data);
+    }
+    throw new AppError('File binary content not found', 404);
   }
 
-  if (localFilePath && fs.existsSync(localFilePath)) {
+  // Explicit local disk routing
+  if (resolved.provider === 'local') {
+    let localFilePath = null;
+    try {
+      localFilePath = resolveSafeStoragePath(storageConfig.localPath, safeCategory, safeFilename);
+    } catch (pathErr) {
+      logger.warn(`[FileController Download] Unsafe storage path for fileId ${fileId}: ${pathErr.message}`);
+    }
+
+    if (localFilePath && fs.existsSync(localFilePath)) {
+      await recordDownloadAudit(fileRecord, fileId);
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Content-Type', fileRecord.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `${disposition}; filename="${sanitizeFilename(fileRecord.filename || safeFilename)}"`);
+
+      return res.sendFile(localFilePath);
+    }
+    throw new AppError('File binary content not found', 404);
+  }
+
+  // Legacy records: single deterministic owner resolution (never guess bucket/provider)
+  const owner = await resolveLegacyOwnerOr503(fileRecord);
+  if (owner.status === 'ambiguous') {
+    throw new AppError('File storage location is ambiguous across multiple providers.', 409);
+  }
+  if (owner.status === 'not_found') {
+    throw new AppError('File binary content not found', 404);
+  }
+
+  if (owner.provider === 'local') {
+    await recordDownloadAudit(fileRecord, fileId);
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Content-Type', fileRecord.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${sanitizeFilename(fileRecord.filename || owner.safeFilename)}"`);
 
-    const isDownload = req.query.download === 'true' || req.query.disposition === 'attachment';
-    const disposition = isDownload ? 'attachment' : 'inline';
-    res.setHeader('Content-Disposition', `${disposition}; filename="${fileRecord.filename || safeFilename}"`);
-
-    return res.sendFile(localFilePath);
+    return res.sendFile(owner.localFilePath);
   }
 
-  // 3. Legacy Fallback: streaming from MongoDB FileStorage collection (for older seeded/DB records)
-  const dbFile = await FileStorage.findOne({ filename: safeFilename });
-  if (dbFile && dbFile.data) {
+  if (owner.provider === 'mongodb') {
+    await recordDownloadAudit(fileRecord, fileId);
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Content-Type', fileRecord.mimeType || dbFile.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Type', fileRecord.mimeType || owner.dbFile.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${sanitizeFilename(fileRecord.filename || owner.safeFilename)}"`);
 
-    const isDownload = req.query.download === 'true' || req.query.disposition === 'attachment';
-    const disposition = isDownload ? 'attachment' : 'inline';
-    res.setHeader('Content-Disposition', `${disposition}; filename="${fileRecord.filename || safeFilename}"`);
+    return res.send(owner.dbFile.data);
+  }
 
-    return res.send(dbFile.data);
+  if (owner.provider === 's3') {
+    const s3Url = await generateCloudSignedUrl(fileRecord, {
+      expiresIn: 300,
+      disposition,
+      resolvedProviderInfo: owner.s3Info,
+    });
+    if (!s3Url) {
+      throw new AppError('Storage provider "s3" is currently unavailable.', 503);
+    }
+    await recordDownloadAudit(fileRecord, fileId);
+    return res.redirect(s3Url);
   }
 
   throw new AppError('File binary content not found', 404);
@@ -296,7 +419,7 @@ export const accessFileByFilename = asyncHandler(async (req, res) => {
   const meta = await FileMetadata.findOne({
     $or: [
       { filename: safeFilename },
-      { key: new RegExp(safeFilename + '$', 'i') },
+      { key: new RegExp(`${escapeRegex(safeFilename)}$`, 'i') },
       { key: `properties/${safeFilename}` },
       { key: `chat/${safeFilename}` },
       { key: `avatars/${safeFilename}` },
@@ -313,32 +436,89 @@ export const accessFileByFilename = asyncHandler(async (req, res) => {
     if (!PUBLIC_CATEGORIES.includes(category)) {
       throw new AppError('Forbidden: Access to private files requires authentication', 403);
     }
-    const cleanName = meta.key ? path.basename(meta.key) : safeFilename;
-    let localFilePath = null;
-    try {
-      localFilePath = resolveSafeStoragePath(storageConfig.localPath, category, cleanName);
-    } catch (err) {
-      logger.warn(`[FileController Access] Unsafe storage path in meta for ${safeFilename}: ${err.message}`);
+    const resolvedMeta = resolveStoredRecordProvider(meta, process.env);
+    if (resolvedMeta.provider === 'r2' || resolvedMeta.provider === 's3') {
+      const cloudUrl = await generateCloudSignedUrl(meta, {
+        expiresIn: 300,
+        inlineDisposition: false,
+        resolvedProviderInfo: resolvedMeta,
+      });
+      if (!cloudUrl) {
+        throw new AppError(`Storage provider "${resolvedMeta.provider}" is currently unavailable.`, 503);
+      }
+      return res.redirect(cloudUrl);
+    }
+    if (resolvedMeta.provider === 'unresolved') {
+      const msg = resolvedMeta.source === 'missing_bucket'
+        ? 'File storage bucket could not be verified.'
+        : 'File storage location could not be verified.';
+      throw new AppError(msg, 404);
     }
 
-    // Check disk first
-    if (localFilePath && fs.existsSync(localFilePath)) {
+    const cleanName = meta.key ? path.basename(meta.key) : safeFilename;
+    if (resolvedMeta.provider === 'mongodb') {
+      const fileData = await FileStorage.findOne({ filename: cleanName });
+      if (fileData && fileData.data) {
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Content-Type', meta.mimeType || fileData.mimeType || 'image/webp');
+        res.setHeader('Content-Disposition', `inline; filename="${sanitizeFilename(meta.filename || cleanName)}"`);
+        return res.send(fileData.data);
+      }
+      throw new AppError('File not found', 404);
+    }
+
+    if (resolvedMeta.provider === 'local') {
+      let localFilePath = null;
+      try {
+        localFilePath = resolveSafeStoragePath(storageConfig.localPath, category, cleanName);
+      } catch (err) {
+        logger.warn(`[FileController Access] Unsafe storage path in meta for ${safeFilename}: ${err.message}`);
+      }
+      if (localFilePath && fs.existsSync(localFilePath)) {
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Content-Type', meta.mimeType || 'application/octet-stream');
+        res.setHeader('Content-Disposition', `inline; filename="${sanitizeFilename(meta.filename || cleanName)}"`);
+        return res.sendFile(localFilePath);
+      }
+      throw new AppError('File not found', 404);
+    }
+
+    // Legacy record: single deterministic owner resolution (never fall through to metadata-less lookups)
+    const owner = await resolveLegacyOwnerOr503(meta);
+    if (owner.status === 'ambiguous') {
+      throw new AppError('File storage location is ambiguous across multiple providers.', 409);
+    }
+    if (owner.status === 'not_found') {
+      throw new AppError('File not found', 404);
+    }
+    if (owner.provider === 'local') {
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Content-Type', meta.mimeType || 'application/octet-stream');
-      res.setHeader('Content-Disposition', `inline; filename="${meta.filename || cleanName}"`);
-      return res.sendFile(localFilePath);
+      res.setHeader('Content-Disposition', `inline; filename="${sanitizeFilename(meta.filename || owner.safeFilename)}"`);
+      return res.sendFile(owner.localFilePath);
     }
-
-    // Check legacy FileStorage
-    const fileData = await FileStorage.findOne({ filename: cleanName });
-    if (fileData && fileData.data) {
+    if (owner.provider === 'mongodb') {
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Content-Type', meta.mimeType || fileData.mimeType || 'image/webp');
-      res.setHeader('Content-Disposition', `inline; filename="${meta.filename || cleanName}"`);
-      return res.send(fileData.data);
+      res.setHeader('Content-Type', meta.mimeType || owner.dbFile.mimeType || 'image/webp');
+      res.setHeader('Content-Disposition', `inline; filename="${sanitizeFilename(meta.filename || owner.safeFilename)}"`);
+      return res.send(owner.dbFile.data);
     }
+    if (owner.provider === 's3') {
+      const s3Url = await generateCloudSignedUrl(meta, {
+        expiresIn: 300,
+        inlineDisposition: false,
+        resolvedProviderInfo: owner.s3Info,
+      });
+      if (!s3Url) {
+        throw new AppError('Storage provider "s3" is currently unavailable.', 503);
+      }
+      return res.redirect(s3Url);
+    }
+    throw new AppError('File not found', 404);
   }
 
   // 2. Try direct local disk lookup across public categories only with strict path containment
@@ -354,7 +534,7 @@ export const accessFileByFilename = asyncHandler(async (req, res) => {
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+      res.setHeader('Content-Disposition', `inline; filename="${sanitizeFilename(safeFilename)}"`);
       return res.sendFile(diskPath);
     }
   }
@@ -371,7 +551,7 @@ export const accessFileByFilename = asyncHandler(async (req, res) => {
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Content-Type', dbFile.mimeType || 'image/webp');
-    res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+    res.setHeader('Content-Disposition', `inline; filename="${sanitizeFilename(safeFilename)}"`);
     return res.send(dbFile.data);
   }
 
@@ -405,51 +585,96 @@ export const resolveLegacyUploadAlias = asyncHandler(async (req, res, next) => {
 
   // If it's a public asset, serve it directly
   if (PUBLIC_CATEGORIES.includes(fileRecord.category)) {
-    // Audit access
-    fileRecord.downloadCount += 1;
-    fileRecord.lastAccessedAt = new Date();
-    await fileRecord.save();
-
-    const bucketName = process.env.AWS_S3_BUCKET_NAME || process.env.S3_BUCKET_NAME;
-    if (s3Client && bucketName) {
-      try {
-        const command = new GetObjectCommand({
-          Bucket: bucketName,
-          Key: fileRecord.key,
-        });
-        const s3Url = await getSignedUrl(s3Client, command, { expiresIn: 300 });
-        return res.redirect(s3Url);
-      } catch (err) {
-        logger.error('[LegacyAlias S3 Error]:', err);
+    const resolvedAlias = resolveStoredRecordProvider(fileRecord, process.env);
+    if (resolvedAlias.provider === 'r2' || resolvedAlias.provider === 's3') {
+      const cloudUrl = await generateCloudSignedUrl(fileRecord, {
+        expiresIn: 300,
+        inlineDisposition: false,
+        resolvedProviderInfo: resolvedAlias,
+      });
+      if (!cloudUrl) {
+        throw new AppError(`Storage provider "${resolvedAlias.provider}" is currently unavailable.`, 503);
       }
+      await recordDownloadAudit(fileRecord, fileRecord._id);
+      return res.redirect(cloudUrl);
+    }
+    if (resolvedAlias.provider === 'unresolved') {
+      const msg = resolvedAlias.source === 'missing_bucket'
+        ? 'File storage bucket could not be verified.'
+        : 'File storage location could not be verified.';
+      throw new AppError(msg, 404);
     }
 
-    // Check disk with strict path containment
     const cleanName = path.basename(fileRecord.key ? fileRecord.key.split('/').pop() : fileRecord.filename);
-    const safeCategory = path.basename(category);
-    let localFilePath = null;
-    try {
-      localFilePath = resolveSafeStoragePath(storageConfig.localPath, safeCategory, cleanName);
-    } catch (err) {
-      logger.warn(`[LegacyAlias Disk Path Error]: ${err.message}`);
+    if (resolvedAlias.provider === 'local') {
+      const safeCategory = path.basename(category);
+      let localFilePath = null;
+      try {
+        localFilePath = resolveSafeStoragePath(storageConfig.localPath, safeCategory, cleanName);
+      } catch (err) {
+        logger.warn(`[LegacyAlias Disk Path Error]: ${err.message}`);
+      }
+      if (localFilePath && fs.existsSync(localFilePath)) {
+        await recordDownloadAudit(fileRecord, fileRecord._id);
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Content-Type', fileRecord.mimeType);
+        res.setHeader('Content-Disposition', `inline; filename="${sanitizeFilename(fileRecord.filename || cleanName)}"`);
+        return res.sendFile(localFilePath);
+      }
+      throw new AppError('File binary content not found', 404);
     }
 
-    if (localFilePath && fs.existsSync(localFilePath)) {
+    if (resolvedAlias.provider === 'mongodb') {
+      const dbFile = await FileStorage.findOne({ filename: cleanName });
+      if (dbFile && dbFile.data) {
+        await recordDownloadAudit(fileRecord, fileRecord._id);
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Content-Type', fileRecord.mimeType);
+        res.setHeader('Content-Disposition', `inline; filename="${sanitizeFilename(fileRecord.filename || cleanName)}"`);
+        return res.send(dbFile.data);
+      }
+      throw new AppError('File binary content not found', 404);
+    }
+
+    // Legacy record: single deterministic owner resolution (never fall through to 403 or guess bucket)
+    const owner = await resolveLegacyOwnerOr503(fileRecord);
+    if (owner.status === 'ambiguous') {
+      throw new AppError('File storage location is ambiguous across multiple providers.', 409);
+    }
+    if (owner.status === 'not_found') {
+      throw new AppError('File binary content not found', 404);
+    }
+    if (owner.provider === 'local') {
+      await recordDownloadAudit(fileRecord, fileRecord._id);
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Content-Type', fileRecord.mimeType);
-      res.setHeader('Content-Disposition', `inline; filename="${fileRecord.filename || cleanName}"`);
-      return res.sendFile(localFilePath);
+      res.setHeader('Content-Disposition', `inline; filename="${sanitizeFilename(fileRecord.filename || owner.safeFilename)}"`);
+      return res.sendFile(owner.localFilePath);
     }
-
-    const dbFile = await FileStorage.findOne({ filename: cleanName });
-    if (dbFile && dbFile.data) {
+    if (owner.provider === 'mongodb') {
+      await recordDownloadAudit(fileRecord, fileRecord._id);
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Content-Type', fileRecord.mimeType);
-      res.setHeader('Content-Disposition', `inline; filename="${fileRecord.filename}"`);
-      return res.send(dbFile.data);
+      res.setHeader('Content-Disposition', `inline; filename="${sanitizeFilename(fileRecord.filename || owner.safeFilename)}"`);
+      return res.send(owner.dbFile.data);
     }
+    if (owner.provider === 's3') {
+      const s3Url = await generateCloudSignedUrl(fileRecord, {
+        expiresIn: 300,
+        inlineDisposition: false,
+        resolvedProviderInfo: owner.s3Info,
+      });
+      if (!s3Url) {
+        throw new AppError('Storage provider "s3" is currently unavailable.', 503);
+      }
+      await recordDownloadAudit(fileRecord, fileRecord._id);
+      return res.redirect(s3Url);
+    }
+    throw new AppError('File binary content not found', 404);
   }
 
   // For private files, redirect them to access route if credentials/tokens present

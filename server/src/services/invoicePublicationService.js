@@ -4,7 +4,8 @@ import Payment from '../models/Payment.js';
 import FileMetadata from '../models/FileMetadata.js';
 import FileStorage from '../models/FileStorage.js';
 import { runTransactionWithRetry, TransactionOutcome } from '../utils/transactionRunner.js';
-import { uploadFileBuffer } from './fileService.js';
+import path from 'path';
+import { uploadFileBuffer, deleteFileFromStorage, resolveStoredRecordProvider, objectExistsInCloud } from './fileService.js';
 import logger from '../utils/logger.js';
 
 /**
@@ -23,10 +24,28 @@ export async function stageInvoiceFile({ paymentId, pdfBuffer, leaseVersion = 1 
     relatedModelName: 'Payment',
   });
 
-  // Explicitly ensure publicationState is STAGED
-  record.publicationState = 'STAGED';
-  record.leaseVersion = leaseVersion;
-  await record.save();
+  // Explicitly ensure publicationState is STAGED; roll back newly created object if metadata save fails
+  try {
+    record.publicationState = 'STAGED';
+    record.leaseVersion = leaseVersion;
+    await record.save();
+  } catch (saveErr) {
+    if (record && !record._isDeduplicated && record.key) {
+      try {
+        await deleteFileFromStorage(record.key, path.basename(record.key), {
+          storageProvider: record.storageProvider,
+          storageBucket: record.storageBucket || null,
+          url: record.url,
+          forceMetadataCleanup: true, // Strictly pre-commit rollback
+        });
+      } catch (rollbackErr) {
+        logger.error(
+          `[InvoicePublication Rollback] Failed to clean up ${record.key} (provider=${record.storageProvider || 'unknown'}, bucket=${record.storageBucket || 'none'}): ${rollbackErr.message}`
+        );
+      }
+    }
+    throw saveErr;
+  }
 
   logger.info(`[InvoicePublication] Staged invoice file ${record.key} (fileId: ${record._id}) for Payment ${paymentId}`);
   return record;
@@ -239,21 +258,40 @@ export async function reconcileQuarantinedInvoice({
       }
     }
   } else {
-    // Default storage check: inspect MongoDB FileStorage
-    const cleanName = fileMeta.key ? fileMeta.key.split('/').pop() : fileMeta.filename;
-    const dbStorage = await FileStorage.findOne({ filename: cleanName });
-    if (dbStorage && dbStorage.data) {
-      storageValid = true;
-      // If sha256 was stored, verify content hash
-      if (fileMeta.sha256) {
-        const hash = crypto.createHash('sha256').update(dbStorage.data).digest('hex');
-        if (hash !== fileMeta.sha256) {
+    // Provider-aware storage integrity check (R2/S3 HeadObject vs legacy MongoDB FileStorage)
+    const resolved = resolveStoredRecordProvider(fileMeta, process.env);
+    if (resolved.provider === 'r2' || resolved.provider === 's3') {
+      try {
+        const exists = await objectExistsInCloud(
+          { provider: resolved.provider, bucket: resolved.bucket, key: resolved.key },
+          process.env
+        );
+        if (!exists) {
           storageValid = false;
-          storageFailureReason = `Database storage content hash mismatch against ${fileMeta.sha256}`;
+          storageFailureReason = `${resolved.provider.toUpperCase()} storage object does not exist`;
+        } else {
+          storageValid = true;
+        }
+      } catch (cloudErr) {
+        storageValid = false;
+        storageFailureReason = `${resolved.provider.toUpperCase()} storage verification failed: ${cloudErr.message}`;
+      }
+    } else if (resolved.provider === 'unresolved') {
+      storageValid = false;
+      storageFailureReason = 'Storage provider for invoice metadata is unresolved';
+    } else {
+      const cleanName = fileMeta.key ? fileMeta.key.split('/').pop() : fileMeta.filename;
+      const dbStorage = await FileStorage.findOne({ filename: cleanName });
+      if (dbStorage && dbStorage.data) {
+        storageValid = true;
+        if (fileMeta.sha256) {
+          const hash = crypto.createHash('sha256').update(dbStorage.data).digest('hex');
+          if (hash !== fileMeta.sha256) {
+            storageValid = false;
+            storageFailureReason = `Database storage content hash mismatch against ${fileMeta.sha256}`;
+          }
         }
       }
-    } else if (fileMeta.url) {
-      storageValid = true;
     }
   }
 

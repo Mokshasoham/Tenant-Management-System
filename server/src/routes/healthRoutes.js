@@ -199,6 +199,12 @@ export const handleDiagnostics = async (req, res) => {
 
   const overallStatus = (dbHealth.status === 'UP' && cacheHealth.status === 'UP' && storageHealth.status === 'UP' && schedulersHealth.status === 'UP') ? 'UP' : 'DOWN';
 
+  let storageDiagnostics = { status: storageHealth.status === 'UP' ? 'UP' : 'DOWN' };
+  try {
+    const { getStorageHealthDiagnostics } = await import('../platform/storage/storageClientFactory.js');
+    storageDiagnostics = { ...storageDiagnostics, ...getStorageHealthDiagnostics() };
+  } catch {}
+
   res.status(200).json({
     status: overallStatus,
     platformVersion: PLATFORM_VERSION,
@@ -211,7 +217,7 @@ export const handleDiagnostics = async (req, res) => {
     components: {
       database: dbHealth,
       cache: { status: cacheHealth.status === 'UP' ? 'UP' : 'DOWN' },
-      storage: { status: storageHealth.status === 'UP' ? 'UP' : 'DOWN' },
+      storage: storageDiagnostics,
       email: emailHealth,
       jobs: { status: jobsHealth.status === 'UP' ? 'UP' : 'DOWN' },
       schedulers: { status: schedulersHealth.status === 'UP' ? 'UP' : 'DOWN', count: schedulersHealth.count || 0 }

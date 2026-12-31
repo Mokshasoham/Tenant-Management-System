@@ -219,10 +219,10 @@ export const deleteAttachment = asyncHandler(async (req, res) => {
     if (!request) throw new AppError('Maintenance request not found', 404);
     await verifyMaintenanceTicketAccess(req, request);
 
-    const { attachmentUrl } = req.body;
-    if (!attachmentUrl) throw new AppError('attachmentUrl is required', 400);
+    const { attachmentUrl, fileId } = req.body;
+    if (!attachmentUrl && !fileId) throw new AppError('fileId or attachmentUrl is required', 400);
 
-    const updated = await maintenanceService.deleteAttachment(id, attachmentUrl);
+    const updated = await maintenanceService.deleteAttachment(id, attachmentUrl, fileId);
     res.status(200).json({ success: true, message: 'Attachment deleted', data: updated });
 });
 
@@ -497,7 +497,8 @@ export const uploadPhasePhotos = asyncHandler(async (req, res) => {
     }
 
     const Maintenance = (await import('../models/Maintenance.js')).default;
-    const storageProvider = (await import('../platform/storage/storageProvider.js')).default;
+    const { uploadFileBuffer, deleteFileFromStorage } = await import('../services/fileService.js');
+    const path = (await import('path')).default;
 
     const ticket = req.ticket || (await Maintenance.findById(id));
     if (!ticket) throw new AppError('Maintenance ticket not found', 404);
@@ -513,36 +514,77 @@ export const uploadPhasePhotos = asyncHandler(async (req, res) => {
     const files = req.files || (req.file ? [req.file] : []);
     if (!files.length) throw new AppError('No files uploaded', 400);
 
+    const uploaderId = req.user?.userId || req.user?._id || req.user?.id || null;
     const uploadedRecords = [];
-    for (const file of files) {
-        const timestamp = Date.now();
-        const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const filename = `${phase}_${id}_${timestamp}_${safeName}`;
-        const result = await storageProvider.upload(file.buffer, filename, file.mimetype, 'maintenance');
+    const newlyCreatedFiles = [];
 
-        const record = {
-            url: result.url,
-            filename: file.originalname,
-            mimeType: file.mimetype,
-            fileSizeBytes: file.size,
-            uploadedAt: new Date()
-        };
-        uploadedRecords.push(record);
+    try {
+        for (const file of files) {
+            const timestamp = Date.now();
+            const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+            const filename = `${phase}_${id}_${timestamp}_${safeName}`;
+            const fileRecord = await uploadFileBuffer({
+                buffer: file.buffer,
+                filename,
+                mimeType: file.mimetype,
+                category: 'maintenance',
+                uploaderId,
+                relatedEntityId: ticket._id,
+                relatedModelName: 'Maintenance',
+            });
+
+            if (fileRecord && !fileRecord._isDeduplicated && fileRecord.key) {
+                newlyCreatedFiles.push({
+                    key: fileRecord.key,
+                    filename: path.basename(fileRecord.key),
+                    storageProvider: fileRecord.storageProvider,
+                    storageBucket: fileRecord.storageBucket || null,
+                    url: fileRecord.url,
+                });
+            }
+
+            uploadedRecords.push({
+                fileId: fileRecord._id,
+                url: fileRecord.url,
+                filename: file.originalname,
+                mimeType: file.mimetype,
+                fileSizeBytes: file.size,
+                storageProvider: fileRecord.storageProvider,
+                storageBucket: fileRecord.storageBucket || null,
+                storageKey: fileRecord.key || null,
+                uploadedAt: new Date()
+            });
+        }
+
+        if (!ticket.beforePhotos) ticket.beforePhotos = [];
+        if (!ticket.duringPhotos) ticket.duringPhotos = [];
+        if (!ticket.afterPhotos) ticket.afterPhotos = [];
+
+        const fieldName = `${phase}Photos`;
+        ticket[fieldName].push(...uploadedRecords);
+        if (!ticket.images) ticket.images = [];
+        ticket.images.push(...uploadedRecords.map(r => r.url));
+
+        if (!ticket.fieldChecklist) ticket.fieldChecklist = {};
+        ticket.fieldChecklist.photosTaken = { done: true, at: new Date() };
+
+        await ticket.save();
+    } catch (err) {
+        // Roll back ONLY newly created non-deduplicated objects
+        for (const item of newlyCreatedFiles) {
+            try {
+                await deleteFileFromStorage(item.key, item.filename, {
+                    storageProvider: item.storageProvider,
+                    storageBucket: item.storageBucket,
+                    url: item.url,
+                    forceMetadataCleanup: true, // Strictly pre-commit rollback
+                });
+            } catch (rollbackErr) {
+                logger.error(`[uploadPhasePhotos Rollback] Failed to clean up ${item.key} (provider=${item.storageProvider}, bucket=${item.storageBucket}): ${rollbackErr.message}`);
+            }
+        }
+        throw err;
     }
-
-    if (!ticket.beforePhotos) ticket.beforePhotos = [];
-    if (!ticket.duringPhotos) ticket.duringPhotos = [];
-    if (!ticket.afterPhotos) ticket.afterPhotos = [];
-
-    const fieldName = `${phase}Photos`;
-    ticket[fieldName].push(...uploadedRecords);
-    if (!ticket.images) ticket.images = [];
-    ticket.images.push(...uploadedRecords.map(r => r.url));
-
-    if (!ticket.fieldChecklist) ticket.fieldChecklist = {};
-    ticket.fieldChecklist.photosTaken = { done: true, at: new Date() };
-
-    await ticket.save();
 
     res.status(200).json({
         success: true,
@@ -553,11 +595,19 @@ export const uploadPhasePhotos = asyncHandler(async (req, res) => {
 
 export const deletePhasePhoto = asyncHandler(async (req, res) => {
     const { id, phase } = req.params;
-    const { photoUrl } = req.body;
+    const { photoUrl, fileId } = req.body;
     if (!['before', 'during', 'after'].includes(phase)) {
         throw new AppError("Photo phase must be 'before', 'during', or 'after'", 400);
     }
-    if (!photoUrl) throw new AppError('Photo URL is required for deletion', 400);
+    if (!fileId && !photoUrl) {
+        throw new AppError('fileId or photoUrl is required for deletion', 400);
+    }
+
+    const mongoose = (await import('mongoose')).default;
+    const path = (await import('path')).default;
+    if (fileId && !mongoose.Types.ObjectId.isValid(fileId)) {
+        throw new AppError('Invalid fileId format', 400);
+    }
 
     const Maintenance = (await import('../models/Maintenance.js')).default;
     const ticket = req.ticket || (await Maintenance.findById(id));
@@ -565,15 +615,65 @@ export const deletePhasePhoto = asyncHandler(async (req, res) => {
     await verifyMaintenanceTicketAccess(req, ticket);
 
     const fieldName = `${phase}Photos`;
-    if (Array.isArray(ticket[fieldName])) {
-        ticket[fieldName] = ticket[fieldName].filter(p => {
-            const pUrl = typeof p === 'string' ? p : p.url;
-            return pUrl !== photoUrl && !pUrl?.endsWith(photoUrl) && !photoUrl?.endsWith(pUrl);
-        });
+    const photos = Array.isArray(ticket[fieldName]) ? ticket[fieldName] : [];
+
+    // Strict exact matching only (prioritize validated fileId; NEVER use endsWith/partial suffix matching)
+    const matchedIndices = [];
+    for (let i = 0; i < photos.length; i++) {
+        const p = photos[i];
+        const pUrl = typeof p === 'string' ? p : p?.url;
+        if (fileId) {
+            const pFileId = p?.fileId ? String(p.fileId) : '';
+            const canonicalUrl = `/api/files/download/${String(fileId)}`;
+            if (pFileId === String(fileId) || pUrl === canonicalUrl) {
+                matchedIndices.push(i);
+            }
+        } else if (typeof photoUrl === 'string' && photoUrl.length > 0 && pUrl === photoUrl) {
+            matchedIndices.push(i);
+        }
     }
 
-    if (Array.isArray(ticket.images)) {
-        ticket.images = ticket.images.filter(img => img !== photoUrl && !img?.endsWith(photoUrl) && !photoUrl?.endsWith(img));
+    if (matchedIndices.length === 0) {
+        throw new AppError('Photo not found in this ticket', 404);
+    }
+    if (matchedIndices.length > 1) {
+        throw new AppError('Multiple photos matched; specify fileId to delete safely.', 409);
+    }
+
+    const matchedIndex = matchedIndices[0];
+    const matchedPhoto = photos[matchedIndex];
+    const matchedUrl = typeof matchedPhoto === 'string' ? matchedPhoto : matchedPhoto?.url;
+
+    // Resolve authoritative FileMetadata BEFORE deleting storage or mutating ticket arrays
+    const FileMetadata = (await import('../models/FileMetadata.js')).default;
+    const { deleteFileFromStorage } = await import('../services/fileService.js');
+    const rawFileId = fileId
+        || matchedPhoto?.fileId
+        || (matchedUrl?.includes('/api/files/download/') ? matchedUrl.split('/api/files/download/')[1]?.split('?')[0]?.trim() : null);
+
+    let meta = null;
+    if (rawFileId && mongoose.Types.ObjectId.isValid(rawFileId)) {
+        meta = await FileMetadata.findById(rawFileId);
+    } else if (matchedUrl) {
+        meta = await FileMetadata.findOne({ url: matchedUrl });
+    }
+
+    if (!meta) {
+        logger.error(`[deletePhasePhoto] Missing FileMetadata for ticket ${id}, phase ${phase}, fileId=${rawFileId || 'none'}. Refusing delete to preserve reference.`);
+        throw new AppError('Cannot delete photo: file metadata not found; ticket reference preserved for recovery.', 409);
+    }
+
+    const cleanName = meta.key ? path.basename(meta.key) : meta.filename;
+    await deleteFileFromStorage(meta.key, cleanName, {
+        storageProvider: meta.storageProvider,
+        storageBucket: meta.storageBucket,
+        url: meta.url,
+    });
+
+    ticket[fieldName].splice(matchedIndex, 1);
+
+    if (Array.isArray(ticket.images) && matchedUrl) {
+        ticket.images = ticket.images.filter(img => img !== matchedUrl);
     }
 
     await ticket.save();
@@ -689,7 +789,8 @@ export const uploadVoiceNote = asyncHandler(async (req, res) => {
     const { durationSeconds = 0, transcript = '' } = req.body;
 
     const Maintenance = (await import('../models/Maintenance.js')).default;
-    const storageProvider = (await import('../platform/storage/storageProvider.js')).default;
+    const { uploadFileBuffer, deleteFileFromStorage } = await import('../services/fileService.js');
+    const path = (await import('path')).default;
 
     const ticket = req.ticket || (await Maintenance.findById(id));
     if (!ticket) throw new AppError('Ticket not found', 404);
@@ -700,25 +801,67 @@ export const uploadVoiceNote = asyncHandler(async (req, res) => {
 
     const timestamp = Date.now();
     const filename = `voicenote_${id}_${timestamp}.webm`;
-    const result = await storageProvider.upload(file.buffer, filename, file.mimetype || 'audio/webm', 'maintenance');
+    const uploaderId = req.user?.userId || req.user?._id || req.user?.id || null;
+    let newlyCreated = null;
+    let voiceNoteRecord;
 
-    const voiceNoteRecord = {
-        url: result.url,
-        filename: file.originalname || filename,
-        mimeType: file.mimetype || 'audio/webm',
-        fileSizeBytes: file.size,
-        durationSeconds: Number(durationSeconds),
-        transcript: transcript.trim(),
-        uploadedAt: new Date()
-    };
+    try {
+        const fileRecord = await uploadFileBuffer({
+            buffer: file.buffer,
+            filename,
+            mimeType: file.mimetype || 'audio/webm',
+            category: 'maintenance',
+            uploaderId,
+            relatedEntityId: ticket._id,
+            relatedModelName: 'Maintenance',
+        });
 
-    if (!ticket.voiceNotes) ticket.voiceNotes = [];
-    ticket.voiceNotes.push(voiceNoteRecord);
+        if (fileRecord && !fileRecord._isDeduplicated && fileRecord.key) {
+            newlyCreated = {
+                key: fileRecord.key,
+                filename: path.basename(fileRecord.key),
+                storageProvider: fileRecord.storageProvider,
+                storageBucket: fileRecord.storageBucket || null,
+                url: fileRecord.url,
+            };
+        }
 
-    if (!ticket.fieldChecklist) ticket.fieldChecklist = {};
-    if (transcript) ticket.fieldChecklist.notesAdded = { done: true, at: new Date() };
+        voiceNoteRecord = {
+            fileId: fileRecord._id,
+            url: fileRecord.url,
+            filename: file.originalname || filename,
+            mimeType: file.mimetype || 'audio/webm',
+            fileSizeBytes: file.size,
+            storageProvider: fileRecord.storageProvider,
+            storageBucket: fileRecord.storageBucket || null,
+            storageKey: fileRecord.key || null,
+            durationSeconds: Number(durationSeconds),
+            transcript: transcript.trim(),
+            uploadedAt: new Date()
+        };
 
-    await ticket.save();
+        if (!ticket.voiceNotes) ticket.voiceNotes = [];
+        ticket.voiceNotes.push(voiceNoteRecord);
+
+        if (!ticket.fieldChecklist) ticket.fieldChecklist = {};
+        if (transcript) ticket.fieldChecklist.notesAdded = { done: true, at: new Date() };
+
+        await ticket.save();
+    } catch (err) {
+        if (newlyCreated) {
+            try {
+                await deleteFileFromStorage(newlyCreated.key, newlyCreated.filename, {
+                    storageProvider: newlyCreated.storageProvider,
+                    storageBucket: newlyCreated.storageBucket,
+                    url: newlyCreated.url,
+                    forceMetadataCleanup: true, // Strictly pre-commit rollback
+                });
+            } catch (rollbackErr) {
+                logger.error(`[uploadVoiceNote Rollback] Failed to clean up ${newlyCreated.key} (provider=${newlyCreated.storageProvider}, bucket=${newlyCreated.storageBucket}): ${rollbackErr.message}`);
+            }
+        }
+        throw err;
+    }
 
     res.status(200).json({
         success: true,

@@ -963,12 +963,21 @@ export async function generateRentBillForLease({ lease, now = new Date(), abortS
         const viewModel = buildInvoiceViewModel(billDoc, paymentDoc);
         const pdfData = await generateInvoicePDF(viewModel, lease.tenant, lease.property, lease);
 
-        if (pdfData?.Location) {
-            await Bill.updateOne({ _id: billDoc._id }, { $set: { invoiceUrl: pdfData.Location, fileId: pdfData.fileId } });
-            await Payment.updateOne({ _id: paymentDoc._id }, { $set: { invoiceUrl: pdfData.Location, fileId: pdfData.fileId } });
-            billDoc.invoiceUrl = pdfData.Location;
+        const validPdfFileId = pdfData?.fileId instanceof mongoose.Types.ObjectId
+            ? pdfData.fileId.toHexString()
+            : (typeof pdfData?.fileId === 'string' && /^[a-fA-F0-9]{24}$/.test(pdfData.fileId.trim())
+                ? pdfData.fileId.trim()
+                : (pdfData?.fileId && typeof pdfData.fileId === 'object' && typeof pdfData.fileId.toHexString === 'function' && /^[a-fA-F0-9]{24}$/.test(pdfData.fileId.toHexString())
+                    ? pdfData.fileId.toHexString()
+                    : null));
+
+        if (validPdfFileId) {
+            const canonicalInvoiceUrl = `/api/files/download/${validPdfFileId}`;
+            await Bill.updateOne({ _id: billDoc._id }, { $set: { invoiceUrl: canonicalInvoiceUrl, fileId: pdfData.fileId } });
+            await Payment.updateOne({ _id: paymentDoc._id }, { $set: { invoiceUrl: canonicalInvoiceUrl, fileId: pdfData.fileId } });
+            billDoc.invoiceUrl = canonicalInvoiceUrl;
             billDoc.fileId = pdfData.fileId;
-            paymentDoc.invoiceUrl = pdfData.Location;
+            paymentDoc.invoiceUrl = canonicalInvoiceUrl;
             paymentDoc.fileId = pdfData.fileId;
         }
 
@@ -992,7 +1001,7 @@ export async function generateRentBillForLease({ lease, now = new Date(), abortS
 
                 try {
                     const { sendPaymentReceiptEmail } = await import('../services/emailService.js');
-                    await sendPaymentReceiptEmail(lease.tenant, paymentDoc, lease.property, pdfData);
+                    await sendPaymentReceiptEmail(lease.tenant, paymentDoc, lease.property, pdfData || {});
                 } catch (emailErr) {
                     logger.error(`Failed to send rent bill email to ${tenantUser.email}: ${emailErr.message}`);
                 }

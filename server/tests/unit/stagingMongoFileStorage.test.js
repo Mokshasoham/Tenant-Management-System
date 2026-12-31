@@ -101,6 +101,7 @@ describe('Phase 5A.8: Staging-Only MongoDB Binary Storage & Safety Suite', () =>
     delete process.env.AWS_S3_BUCKET_NAME;
     delete process.env.S3_BUCKET_NAME;
     delete process.env.APP_ENV;
+    delete process.env.STORAGE_PROVIDER;
     delete process.env.STAGING_ALLOW_MONGO_STORAGE;
 
     setS3Client(null);
@@ -210,6 +211,7 @@ describe('Phase 5A.8: Staging-Only MongoDB Binary Storage & Safety Suite', () =>
     it('uses S3 first and never falls back to MongoDB FileStorage when S3 fails', async () => {
       process.env.NODE_ENV = 'production';
       process.env.APP_ENV = 'staging';
+      process.env.STORAGE_PROVIDER = 's3';
       process.env.STAGING_ALLOW_MONGO_STORAGE = 'true';
       process.env.AWS_S3_BUCKET_NAME = 'tms-staging-bucket';
 
@@ -239,6 +241,7 @@ describe('Phase 5A.8: Staging-Only MongoDB Binary Storage & Safety Suite', () =>
     beforeEach(() => {
       process.env.NODE_ENV = 'production';
       process.env.APP_ENV = 'staging';
+      process.env.STORAGE_PROVIDER = 'mongodb';
       process.env.STAGING_ALLOW_MONGO_STORAGE = 'true';
     });
 
@@ -416,6 +419,7 @@ describe('Phase 5A.8: Staging-Only MongoDB Binary Storage & Safety Suite', () =>
     beforeEach(() => {
       process.env.NODE_ENV = 'production';
       process.env.APP_ENV = 'staging';
+      process.env.STORAGE_PROVIDER = 'mongodb';
       process.env.STAGING_ALLOW_MONGO_STORAGE = 'true';
     });
 
@@ -536,6 +540,7 @@ describe('Phase 5A.8: Staging-Only MongoDB Binary Storage & Safety Suite', () =>
             key: 'avatars/avatars-old-owned.png',
             category: 'avatars',
             uploader: userId,
+            storageProvider: 'mongodb',
           };
         }
         return null;
@@ -615,9 +620,10 @@ describe('Phase 5A.8: Staging-Only MongoDB Binary Storage & Safety Suite', () =>
       const metaDeleteManySpy = jest.spyOn(FileMetadata, 'deleteMany').mockResolvedValue({ deletedCount: 1 });
 
       // Simulate direct key cleanup invoked by entity hooks across Property, Lease, and Payment
-      await deleteFileFromStorage('properties/properties-hook-test.webp', 'properties-hook-test.webp');
-      await deleteFileFromStorage('leases/leases-hook-test.pdf', 'leases-hook-test.pdf');
-      await deleteFileFromStorage('invoices/invoices-hook-test.pdf', 'invoices-hook-test.pdf');
+      // Provide explicit storageProvider: 'mongodb' since Phase 1 requires explicit provider for legacy deletes
+      await deleteFileFromStorage('properties/properties-hook-test.webp', 'properties-hook-test.webp', { storageProvider: 'mongodb' });
+      await deleteFileFromStorage('leases/leases-hook-test.pdf', 'leases-hook-test.pdf', { storageProvider: 'mongodb' });
+      await deleteFileFromStorage('invoices/invoices-hook-test.pdf', 'invoices-hook-test.pdf', { storageProvider: 'mongodb' });
 
       expect(storageDeleteSpy).toHaveBeenCalledWith({ filename: 'properties-hook-test.webp' });
       expect(storageDeleteSpy).toHaveBeenCalledWith({ filename: 'leases-hook-test.pdf' });

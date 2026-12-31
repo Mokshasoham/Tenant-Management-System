@@ -72,13 +72,27 @@ messageSchema.post('deleteOne', { document: true, query: false }, async function
         try {
             const FileMetadata = mongoose.model('FileMetadata');
             const { deleteFileFromStorage } = await import('../services/fileService.js');
+            const path = (await import('path')).default;
+            const seenIds = new Set();
+
             for (const att of this.attachments) {
-                if (att.fileId) {
-                    const meta = await FileMetadata.findByIdAndDelete(att.fileId);
-                    if (meta) {
-                        const cleanFilename = meta.key.split('/').pop();
-                        await deleteFileFromStorage(meta.key, cleanFilename);
-                    }
+                if (!att?.fileId) continue;
+                try {
+                    // Capture provider metadata BEFORE deletion; deleteFileFromStorage preserves metadata on cloud failure
+                    const meta = await FileMetadata.findById(att.fileId);
+                    if (!meta || !meta._id) continue;
+                    const idKey = String(meta._id);
+                    if (seenIds.has(idKey)) continue;
+                    seenIds.add(idKey);
+
+                    const cleanFilename = meta.key ? path.basename(meta.key) : meta.filename;
+                    await deleteFileFromStorage(meta.key, cleanFilename, {
+                        storageProvider: meta.storageProvider,
+                        storageBucket: meta.storageBucket,
+                        url: meta.url,
+                    });
+                } catch (fileErr) {
+                    console.error(`[Message.post(deleteOne)] File cleanup failed for fileId=${att.fileId}:`, fileErr.message);
                 }
             }
         } catch (err) {

@@ -12,6 +12,8 @@ import {
   uploadFileBuffer,
   getS3Client,
   setS3Client,
+  setR2Client,
+  objectExistsInCloud,
   deleteFileFromStorage
 } from '../../src/services/fileService.js';
 import {
@@ -193,7 +195,7 @@ describe('TMS File Storage Safety & Resilience Suite (Step 13D)', () => {
       fileStorageSpy.mockRestore();
     });
 
-    it('2.3 should preserve S3 URL contract when S3 upload succeeds', async () => {
+    it('2.3 should store canonical auth-gated download URL and S3 provider metadata when S3 upload succeeds', async () => {
       process.env.AWS_S3_BUCKET_NAME = 'tms-production-bucket';
       process.env.AWS_REGION = 'ap-south-1';
 
@@ -218,7 +220,11 @@ describe('TMS File Storage Safety & Resilience Suite (Step 13D)', () => {
       });
 
       expect(mockS3Client.send).toHaveBeenCalled();
-      expect(result.url).toMatch(/^https:\/\/tms-production-bucket\.s3\.ap-south-1\.amazonaws\.com\/leases\/leases-/);
+      expect(mockS3Client.send.mock.calls[0][0].input.Bucket).toBe('tms-production-bucket');
+      expect(mockS3Client.send.mock.calls[0][0].input.Key).toMatch(/^leases\/leases-/);
+      expect(result.storageProvider).toBe('s3');
+      expect(result.storageBucket).toBe('tms-production-bucket');
+      expect(result.url).toBe('/api/files/download/671f00000000000000000003');
 
       metadataCreateSpy.mockRestore();
     });
@@ -497,6 +503,42 @@ describe('TMS File Storage Safety & Resilience Suite (Step 13D)', () => {
       await expect(accessFileByFilename(req, res)).rejects.toThrow(
         'Invalid filename: path traversal characters are not permitted'
       );
+    });
+  });
+
+  describe('7. objectExistsInCloud Verification (R2 & S3)', () => {
+    it('7.1 returns true on 200, false on 404/NoSuchKey, and rethrows transient errors for both R2 and S3', async () => {
+      const mockR2 = { send: jest.fn() };
+      const mockS3 = { send: jest.fn() };
+      setR2Client(mockR2);
+      setS3Client(mockS3);
+
+      try {
+        mockR2.send.mockResolvedValueOnce({});
+        await expect(objectExistsInCloud({ provider: 'r2', bucket: 'r2-bkt', key: 'k/1' })).resolves.toBe(true);
+
+        const err404 = new Error('NotFound');
+        err404.$metadata = { httpStatusCode: 404 };
+        mockR2.send.mockRejectedValueOnce(err404);
+        await expect(objectExistsInCloud({ provider: 'r2', bucket: 'r2-bkt', key: 'k/missing' })).resolves.toBe(false);
+
+        mockR2.send.mockRejectedValueOnce(new Error('R2 timeout'));
+        await expect(objectExistsInCloud({ provider: 'r2', bucket: 'r2-bkt', key: 'k/err' })).rejects.toThrow('R2 timeout');
+
+        mockS3.send.mockResolvedValueOnce({});
+        await expect(objectExistsInCloud({ provider: 's3', bucket: 's3-bkt', key: 'k/1' })).resolves.toBe(true);
+
+        const noSuchKey = new Error('NoSuchKey');
+        noSuchKey.name = 'NoSuchKey';
+        mockS3.send.mockRejectedValueOnce(noSuchKey);
+        await expect(objectExistsInCloud({ provider: 's3', bucket: 's3-bkt', key: 'k/missing' })).resolves.toBe(false);
+
+        mockS3.send.mockRejectedValueOnce(new Error('S3 403'));
+        await expect(objectExistsInCloud({ provider: 's3', bucket: 's3-bkt', key: 'k/err' })).rejects.toThrow('S3 403');
+      } finally {
+        setR2Client(undefined);
+        setS3Client(undefined);
+      }
     });
   });
 });
