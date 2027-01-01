@@ -665,7 +665,18 @@ export const uploadFileBuffer = async (
       clearTimeout(timeoutId);
     } catch (err) {
       clearTimeout(timeoutId);
-      logger.error(`[FileService ${providerLabel}] Upload failed for key ${key}: ${err.message}`);
+      const rawEndpoint = process.env.AWS_S3_ENDPOINT;
+      const trimmedEndpoint = typeof rawEndpoint === 'string' ? rawEndpoint.trim() : '';
+      const stackHead = typeof err?.stack === 'string'
+        ? err.stack.split('\n').slice(0, 3).join(' | ')
+        : 'none';
+      logger.error(
+        `[FileService ${providerLabel}] Upload failed for key ${key}: ${err?.message} | ` +
+        `name=${err?.name || 'unknown'} code=${err?.code || 'none'} stack=${stackHead} | ` +
+        `endpointType=${typeof rawEndpoint} endpointLen=${typeof rawEndpoint === 'string' ? rawEndpoint.length : 0} ` +
+        `startsWithHttp=${trimmedEndpoint.startsWith('http://')} startsWithHttps=${trimmedEndpoint.startsWith('https://')} ` +
+        `forcePathStyle=${JSON.stringify(process.env.AWS_S3_FORCE_PATH_STYLE ?? null)}`
+      );
       // Do not nullify the client. Do not fall back to MongoDB or local disk.
       if (err instanceof AppError) {
         throw err;
