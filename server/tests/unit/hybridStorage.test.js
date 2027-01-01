@@ -3438,5 +3438,28 @@ describe('TMS Hybrid Storage Architecture Suite (R2 + Legacy MongoDB + S3 Read)'
         )
       ).rejects.toMatchObject({ statusCode: 403 });
     });
+
+    it('passes AWS_S3_ENDPOINT and forcePathStyle to S3Client for MinIO and omits them when unset', async () => {
+      const baseS3Env = {
+        AWS_REGION: 'us-east-1',
+        AWS_S3_BUCKET_NAME: 'tms-minio-staging',
+        AWS_ACCESS_KEY_ID: 'minio_test_access_key',
+        AWS_SECRET_ACCESS_KEY: 'minio_test_secret_key',
+      };
+
+      const defaultClient = getS3Client(baseS3Env);
+      expect(defaultClient.config.endpoint).toBeUndefined();
+      expect(defaultClient.config.forcePathStyle).toBe(false);
+
+      const minioClient = getS3Client({
+        ...baseS3Env,
+        AWS_S3_ENDPOINT: '  https://minio-staging.onrender.com  ',
+        AWS_S3_FORCE_PATH_STYLE: 'true',
+      });
+      expect(minioClient).not.toBe(defaultClient);
+      expect(minioClient.config.forcePathStyle).toBe(true);
+      const resolvedEndpoint = await minioClient.config.endpoint();
+      expect(`${resolvedEndpoint.protocol}//${resolvedEndpoint.hostname}`).toBe('https://minio-staging.onrender.com');
+    });
   });
 });

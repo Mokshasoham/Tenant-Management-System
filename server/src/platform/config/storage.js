@@ -135,6 +135,8 @@ export const getS3Config = (env = process.env) => {
   const region = String(env.AWS_REGION || 'us-east-1').trim() || 'us-east-1';
   const accessKeyId = String(env.AWS_ACCESS_KEY_ID || '').trim();
   const secretAccessKey = String(env.AWS_SECRET_ACCESS_KEY || '').trim();
+  const endpoint = String(env.AWS_S3_ENDPOINT || '').trim();
+  const forcePathStyle = String(env.AWS_S3_FORCE_PATH_STYLE || '').trim() === 'true';
   const seen = new Set();
   const customDomains = [];
   const rawEntries = [env.S3_CUSTOM_DOMAIN, env.S3_PUBLIC_BASE_URL]
@@ -170,6 +172,8 @@ export const getS3Config = (env = process.env) => {
     region,
     accessKeyId,
     secretAccessKey,
+    endpoint,
+    forcePathStyle,
     customDomains,
   };
 };

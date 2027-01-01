@@ -72,19 +72,27 @@ export const getS3Client = (env = process.env) => {
     return null;
   }
 
-  const fingerprint = `${s3.region}|${s3.accessKeyId}|${s3.secretAccessKey}`;
+  const fingerprint = `${s3.region}|${s3.accessKeyId}|${s3.secretAccessKey}|${s3.endpoint || ''}|${s3.forcePathStyle}`;
   if (cachedS3Client && cachedS3Fingerprint === fingerprint) {
     return cachedS3Client;
   }
 
-  cachedS3Client = new S3Client({
+  const clientConfig = {
     region: s3.region,
     maxAttempts: 3,
     credentials: {
       accessKeyId: s3.accessKeyId,
       secretAccessKey: s3.secretAccessKey,
     },
-  });
+  };
+  if (s3.endpoint) {
+    clientConfig.endpoint = s3.endpoint;
+  }
+  if (s3.forcePathStyle) {
+    clientConfig.forcePathStyle = true;
+  }
+
+  cachedS3Client = new S3Client(clientConfig);
   cachedS3Fingerprint = fingerprint;
   return cachedS3Client;
 };
