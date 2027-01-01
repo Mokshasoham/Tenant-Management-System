@@ -672,7 +672,7 @@ export const uploadFileBuffer = async (
         : 'none';
       logger.error(
         `[FileService ${providerLabel}] Upload failed for key ${key}: ${err?.message} | ` +
-        `name=${err?.name || 'unknown'} code=${err?.code || 'none'} stack=${stackHead} | ` +
+        `name=${err?.name || 'unknown'} code=${err?.code || 'none'} httpStatus=${err?.$metadata?.httpStatusCode ?? 'none'} stack=${stackHead} | ` +
         `endpointType=${typeof rawEndpoint} endpointLen=${typeof rawEndpoint === 'string' ? rawEndpoint.length : 0} ` +
         `startsWithHttp=${trimmedEndpoint.startsWith('http://')} startsWithHttps=${trimmedEndpoint.startsWith('https://')} ` +
         `forcePathStyle=${JSON.stringify(process.env.AWS_S3_FORCE_PATH_STYLE ?? null)}`

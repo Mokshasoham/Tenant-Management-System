@@ -87,6 +87,8 @@ export const getS3Client = (env = process.env) => {
   };
   if (s3.endpoint) {
     clientConfig.endpoint = s3.endpoint;
+    clientConfig.requestChecksumCalculation = 'WHEN_REQUIRED';
+    clientConfig.responseChecksumValidation = 'WHEN_REQUIRED';
   }
   if (s3.forcePathStyle) {
     clientConfig.forcePathStyle = true;
