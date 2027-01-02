@@ -1,5 +1,6 @@
 import logger from '../logging/logger.js';
 import { DomainError } from './errorCatalog.js';
+import { redactSensitiveUrlPath } from '../security/requestContextMiddleware.js';
 
 /**
  * Standardized error handling middleware.
@@ -51,11 +52,22 @@ export const errorHandler = (err, req, res, next) => {
     message = 'Auth token has expired. Please login again.';
   }
 
-  // 2. Log error details with structured logging context
-  logger.error(`Error encountered: ${message}`, {
+  const safePath = redactSensitiveUrlPath(req?.originalUrl || req?.path || '');
+  let safeLoggedMessage = String(message || '');
+  const paramToken = typeof req?.params?.token === 'string' ? req.params.token.trim() : '';
+  const bodyToken = typeof req?.body?.token === 'string' ? req.body.token.trim() : '';
+  if (paramToken && paramToken.length >= 16) {
+    safeLoggedMessage = safeLoggedMessage.split(paramToken).join('[REDACTED]');
+  }
+  if (bodyToken && bodyToken.length >= 16) {
+    safeLoggedMessage = safeLoggedMessage.split(bodyToken).join('[REDACTED]');
+  }
+
+  // 2. Log error details with structured logging context (tokens redacted)
+  logger.error(`Error encountered: ${safeLoggedMessage}`, {
     code,
     statusCode,
-    path: req.path,
+    path: safePath,
     method: req.method,
     stack: process.env.NODE_ENV === 'development' ? err.stack : undefined
   });

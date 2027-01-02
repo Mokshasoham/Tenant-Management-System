@@ -134,6 +134,7 @@ const propertySchema = new mongoose.Schema(
     // Ratings & reviews summary
     rating: { type: Number, default: 0, min: 0, max: 5 },
     reviewCount: { type: Number, default: 0 },
+    ratingSyncVersion: { type: Number, default: 0 },
     verifiedReviewCount: { type: Number, default: 0 },
     ratingBreakdown: {
       propertyCondition: { type: Number, default: 0 },
@@ -289,12 +290,19 @@ propertySchema.virtual('displayStatus').get(function() {
 propertySchema.index({ owner: 1 });
 propertySchema.index({ manager: 1 });
 propertySchema.index({ status: 1 });
-propertySchema.index({ publishStatus: 1 });
+// Note: publishStatus is indexed on the field definition (line 201); duplicate declaration removed
 propertySchema.index({ type: 1 });
 propertySchema.index({ 'location.lat': 1, 'location.lng': 1 });
-propertySchema.index({ geo: '2dsphere' });
+propertySchema.index({ geo: '2dsphere' }); // Preserved authoritative geospatial index
 propertySchema.index({ rentAmount: 1 });
 propertySchema.index({ city: 1 });
+
+// Phase 4C.6: Compound indexes for manager/owner occupancy analytics and status filtering
+propertySchema.index({ manager: 1, status: 1 });
+propertySchema.index({ owner: 1, status: 1 });
+
+// Phase 4C.6: Compound index for public catalog queries and recommendation candidate selection (visibility & recency)
+propertySchema.index({ publishStatus: 1, isDeleted: 1, createdAt: -1 });
 
 // Slug generation hook
 propertySchema.pre('save', function (next) {
@@ -313,7 +321,10 @@ propertySchema.pre('save', function (next) {
 
   // Auto-sync the geo coordinates if lat/lng are modified manually
   if (this.isModified('location.lat') || this.isModified('location.lng')) {
-    this.geo.coordinates = [this.location.lng, this.location.lat];
+    if (this.location && typeof this.location.lat === 'number' && typeof this.location.lng === 'number') {
+      if (!this.geo) this.geo = { type: 'Point', coordinates: [this.location.lng, this.location.lat] };
+      else this.geo.coordinates = [this.location.lng, this.location.lat];
+    }
   }
 
   // Auto-sync images and videos from media array for frontend/backward compatibility
@@ -332,22 +343,42 @@ propertySchema.post('deleteOne', { document: true, query: false }, async functio
   try {
     const FileMetadata = mongoose.model('FileMetadata');
     const { deleteFileFromStorage } = await import('../services/fileService.js');
-    
-    if (this.media && this.media.length > 0) {
+    const path = (await import('path')).default;
+    const metaMap = new Map();
+
+    if (Array.isArray(this.media)) {
       for (const item of this.media) {
-        if (item.key) {
-          const cleanFilename = item.key.split('/').pop();
-          await deleteFileFromStorage(item.key, cleanFilename);
-          await FileMetadata.deleteOne({ key: item.key });
+        if (!item?.key) continue;
+        const meta = await FileMetadata.findOne({ key: item.key });
+        if (meta && meta._id) {
+          metaMap.set(String(meta._id), meta);
+        } else {
+          console.warn(`[Property.post(deleteOne)] Skipping media key without FileMetadata: ${item.key}`);
         }
       }
     }
 
     const relatedFiles = await FileMetadata.find({ relatedEntity: this._id, relatedModel: 'Property' });
     for (const meta of relatedFiles) {
-      const cleanFilename = meta.key.split('/').pop();
-      await deleteFileFromStorage(meta.key, cleanFilename);
-      await meta.deleteOne();
+      if (meta && meta._id) {
+        metaMap.set(String(meta._id), meta);
+      }
+    }
+
+    for (const meta of metaMap.values()) {
+      try {
+        const cleanFilename = meta.key ? path.basename(meta.key) : meta.filename;
+        await deleteFileFromStorage(meta.key, cleanFilename, {
+          storageProvider: meta.storageProvider,
+          storageBucket: meta.storageBucket,
+          url: meta.url,
+        });
+      } catch (fileErr) {
+        console.error(
+          `[Property.post(deleteOne)] File cleanup failed (fileId=${meta._id}, provider=${meta.storageProvider || 'unknown'}, bucket=${meta.storageBucket || 'none'}, key=${meta.key}):`,
+          fileErr.message
+        );
+      }
     }
   } catch (err) {
     console.error('[Property.post(deleteOne)] File cleanup error:', err);

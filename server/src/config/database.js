@@ -2,16 +2,71 @@ import mongoose from 'mongoose';
 import config from './config.js';
 import logger from '../utils/logger.js';
 
+/**
+ * Strips user credentials (username, password, auth tokens) from connection strings and error messages.
+ * Matches mongodb:// and mongodb+srv:// connection schemes containing user credentials before '@'.
+ *
+ * @param {string|Error} err - The error object or string to sanitize
+ * @returns {string} Sanitized string with credentials redacted
+ */
+export const sanitizeErrorMessage = (err) => {
+  if (!err) return '';
+  const message = typeof err === 'string' ? err : (err.message || String(err));
+  return message.replace(/(mongodb(?:\+srv)?:\/\/)[^/\s'"]*@/gi, '$1***:***@');
+};
+
+/**
+ * Determines whether Mongoose should automatically build indexes in the current environment.
+ * Strict Phase 4C.6 Production-Safety Policy:
+ * - Automatic index creation is enabled ONLY in explicit local development.
+ * - Automatic index creation is strictly disabled in staging, production, and test environments.
+ * - Defaults to disabled when the environment is ambiguous or undefined.
+ *
+ * @param {string} [nodeEnv=process.env.NODE_ENV]
+ * @param {string} [appEnv=process.env.APP_ENV]
+ * @returns {boolean} True if auto-indexing is permitted; false otherwise.
+ */
+export const shouldAutoIndex = (nodeEnv = process.env.NODE_ENV, appEnv = process.env.APP_ENV) => {
+  const normNode = (nodeEnv || '').trim().toLowerCase();
+  const normApp = (appEnv || '').trim().toLowerCase();
+
+  // Explicitly disabled in staging, production, and test environments
+  if (['production', 'staging', 'test'].includes(normNode) ||
+      ['production', 'staging', 'test'].includes(normApp)) {
+    return false;
+  }
+
+  // Automatic index creation only permitted in explicit development environment
+  if (normNode === 'development') {
+    return normApp === 'development' || !normApp;
+  }
+
+  // Safe default: disabled for any empty, ambiguous, or unrecognized environment
+  return false;
+};
+
+/**
+ * Returns standard MongoDB connection options with explicit autoIndex configuration.
+ *
+ * @param {string} [nodeEnv=config.NODE_ENV]
+ * @param {string} [appEnv=config.APP_ENV]
+ * @returns {object} Mongoose connection options
+ */
+export const getDatabaseOptions = (nodeEnv = config.NODE_ENV, appEnv = config.APP_ENV) => ({
+  useNewUrlParser: true,
+  useUnifiedTopology: true,
+  serverSelectionTimeoutMS: 5000,
+  socketTimeoutMS: 45000,
+  autoIndex: shouldAutoIndex(nodeEnv, appEnv),
+});
+
 const connectDB = async () => {
   try {
-    logger.info(`Connecting to MongoDB at ${config.MONGODB_URI}...`);
+    const dbOptions = getDatabaseOptions();
+    logger.info('Connecting to MongoDB...');
 
-    await mongoose.connect(config.MONGODB_URI, {
-      useNewUrlParser: true,
-      useUnifiedTopology: true,
-      serverSelectionTimeoutMS: 5000,
-      socketTimeoutMS: 45000,
-    });
+    mongoose.set('autoIndex', dbOptions.autoIndex);
+    await mongoose.connect(config.MONGODB_URI, dbOptions);
 
     logger.info('MongoDB connected successfully');
 
@@ -21,7 +76,7 @@ const connectDB = async () => {
         await verifyClusterTransactionCapability(mongoose);
         logger.info('Production MongoDB Replica Set transaction capability verified successfully (write, read, commit, and cleanup verified).');
       } catch (err) {
-        logger.error(`CRITICAL: Production MongoDB transaction-support probe failed: ${err.message}. A MongoDB Replica Set is strictly required in production. Refusing startup.`);
+        logger.error(`CRITICAL: Production MongoDB transaction-support probe failed: ${sanitizeErrorMessage(err)}. A MongoDB Replica Set is strictly required in production. Refusing startup.`);
         process.exit(1);
       }
     }
@@ -32,12 +87,12 @@ const connectDB = async () => {
     });
 
     mongoose.connection.on('error', (err) => {
-      logger.error('MongoDB connection error:', err);
+      logger.error('MongoDB connection error:', sanitizeErrorMessage(err));
     });
 
     return mongoose;
   } catch (err) {
-    logger.error('MongoDB connection failed:', err.message);
+    logger.error('MongoDB connection failed:', sanitizeErrorMessage(err));
     process.exit(1);
   }
 };

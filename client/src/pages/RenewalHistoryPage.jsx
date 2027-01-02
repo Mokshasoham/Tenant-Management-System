@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import apiClient from '../services/apiClient';
+import { downloadAuthenticatedReport } from '../utils/fileAccess';
 import { History, FileText, Download } from 'lucide-react';
 
 export default function RenewalHistoryPage() {
@@ -22,9 +23,8 @@ export default function RenewalHistoryPage() {
     fetchRenewals();
   }, []);
 
-  const handleDownloadRenewalReport = (renewalId) => {
-    const token = localStorage.getItem('authToken');
-    window.open(`/api/renewals/${renewalId}/renewal-report?token=${token}`, '_blank');
+  const handleDownloadRenewalReport = async (renewalId) => {
+    await downloadAuthenticatedReport(`/renewals/${renewalId}/renewal-report`, `renewal_report_${renewalId}.pdf`);
   };
 
   if (loading) {

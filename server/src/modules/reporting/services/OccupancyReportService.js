@@ -13,6 +13,19 @@ export class OccupancyReportService {
     const builder = new ReportResponseBuilder('occupancy');
     let queryFilter = {};
 
+    if (role === 'tenant' || role === 'technician') {
+      builder
+        .setSummary({ totalProperties: 0, occupied: 0, available: 0, maintenance: 0, occupancyRate: 0 })
+        .addKPI('occupancy_rate', 'Occupancy Rate', 0, '%', 'neutral')
+        .addKPI('occupied_units', 'Occupied Units', 0, '', 'positive')
+        .addKPI('available_units', 'Available Units', 0, '', 'neutral')
+        .addKPI('maintenance_units', 'Units in Maintenance', 0, '', 'warning')
+        .addChart('pie', 'Property Occupancy Breakdown', [], { key: 'name', value: 'value' })
+        .setTable(['Property Name', 'Status', 'Rent Amount (₹)'], [])
+        .setMeta({ filters });
+      return builder.build();
+    }
+
     if (role === 'manager' && userId) {
       const propIds = await getManagerPropertyIds(userId);
       if (propIds.length === 0) {
@@ -27,7 +40,25 @@ export class OccupancyReportService {
           .setMeta({ filters });
         return builder.build();
       }
-      queryFilter._id = { $in: propIds };
+      if (filters.propertyId) {
+        if (!propIds.map(String).includes(String(filters.propertyId))) {
+          builder
+            .setSummary({ totalProperties: 0, occupied: 0, available: 0, maintenance: 0, occupancyRate: 0 })
+            .addKPI('occupancy_rate', 'Occupancy Rate', 0, '%', 'neutral')
+            .addKPI('occupied_units', 'Occupied Units', 0, '', 'positive')
+            .addKPI('available_units', 'Available Units', 0, '', 'neutral')
+            .addKPI('maintenance_units', 'Units in Maintenance', 0, '', 'warning')
+            .addChart('pie', 'Property Occupancy Breakdown', [], { key: 'name', value: 'value' })
+            .setTable(['Property Name', 'Status', 'Rent Amount (₹)'], [])
+            .setMeta({ filters });
+          return builder.build();
+        }
+        queryFilter._id = filters.propertyId;
+      } else {
+        queryFilter._id = { $in: propIds };
+      }
+    } else if (filters.propertyId) {
+      queryFilter._id = filters.propertyId;
     }
 
     const [total, occupied, available, maintenance, propertyList] = await Promise.all([

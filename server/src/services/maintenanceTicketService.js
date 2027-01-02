@@ -17,6 +17,7 @@ import NotificationService from './NotificationService.js';
 import eventBus from '../platform/events/eventBus.js';
 import logger from '../platform/logging/logger.js';
 import { AppError } from '../utils/errorHandling.js';
+import { getManagerPropertyIds } from '../utils/managerHelper.js';
 
 /**
  * Generates a globally unique maintenance ticket ID.
@@ -147,9 +148,19 @@ export async function submitTechnicianCompletion(ticketId, completionData = {}, 
   // 2. Strict Authorization check: Logged-in technician must be assigned to this ticket (or Manager/Admin)
   if (userRole === 'technician') {
     const assignedId = (ticket.assignedTo?._id || ticket.assignedTo || ticket.technicianId?._id || ticket.technicianId)?.toString();
-    if (assignedId && assignedId !== userId.toString()) {
+    if (!assignedId || assignedId !== userId.toString()) {
       throw new AppError('You are not assigned to this maintenance ticket.', 403);
     }
+  } else if (userRole === 'manager') {
+    const propIds = await getManagerPropertyIds(userId);
+    const ticketPropId = (ticket.property?._id || ticket.property)?.toString();
+    if (!ticketPropId || !propIds.map(String).includes(ticketPropId)) {
+      throw new AppError('Forbidden: Access denied to complete maintenance ticket on this property.', 403);
+    }
+  } else if (userRole === 'admin' || userRole === 'super_admin' || userContext.isSuperAdmin === true) {
+    // Admin / Super Admin permitted
+  } else {
+    throw new AppError('Forbidden: You are not authorized to submit technician completion for this maintenance ticket.', 403);
   }
 
   // Fetch technician profile name
@@ -344,17 +355,40 @@ export async function verifyTicketByCode(ticketCodeOrId, userContext = null) {
 
     // Security check: An unrelated technician cannot inspect or modify tickets assigned to other technicians
     if (userRole === 'technician') {
-      if (technicianId && technicianId !== userId) {
+      if (!technicianId || technicianId !== userId) {
         throw new AppError('You are not assigned to this maintenance ticket.', 403);
       }
       canResolve = true;
       userRelationship = 'assigned_technician';
-    } else if (['admin', 'manager'].includes(userRole)) {
+    } else if (userRole === 'manager') {
+      const propIds = await getManagerPropertyIds(userId);
+      const ticketPropId = (ticket.property?._id || ticket.property)?.toString();
+      if (!ticketPropId || !propIds.map(String).includes(ticketPropId)) {
+        throw new AppError('Forbidden: Access denied to this maintenance ticket.', 403);
+      }
       canResolve = true;
-      userRelationship = userRole;
-    } else if (requesterId === userId) {
+      userRelationship = 'manager';
+    } else if (['admin', 'super_admin'].includes(userRole) || userContext.isSuperAdmin === true) {
+      canResolve = true;
+      userRelationship = 'admin';
+    } else if (userRole === 'tenant') {
+      let isOwner = requesterId === userId;
+      if (!isOwner) {
+        const user = await User.findById(userId).select('email');
+        const tenants = await Tenant.find({ email: user?.email || userContext?.email });
+        const tenantIds = tenants.map(t => t._id.toString());
+        const ticketTenantId = (ticket.tenant?._id || ticket.tenant)?.toString();
+        if (ticketTenantId && tenantIds.includes(ticketTenantId)) {
+          isOwner = true;
+        }
+      }
+      if (!isOwner) {
+        throw new AppError('Forbidden: Access denied to this maintenance ticket.', 403);
+      }
       canResolve = true;
       userRelationship = 'tenant_owner';
+    } else {
+      throw new AppError('Forbidden: Access denied to this maintenance ticket.', 403);
     }
 
     // Log QR/ID verification audit
@@ -423,11 +457,31 @@ export async function resolveMaintenanceTicket(ticketIdOrCode, resolutionData = 
   // 2. Multi-Lease / Identity Authorization Guard
   const requesterId = (ticket.requestedBy?._id || ticket.requestedBy)?.toString();
   const technicianId = (ticket.assignedTo?._id || ticket.assignedTo || ticket.technicianId)?.toString();
-  const isManagerOrAdmin = ['manager', 'admin'].includes(userRole);
-  const isOwnerTenant = requesterId === userId.toString();
-  const isAssignedTech = technicianId === userId.toString();
+  const isSuperAdmin = userRole === 'super_admin' || userContext.isSuperAdmin === true;
+  const isAdmin = isSuperAdmin || userRole === 'admin';
+  let isOwnerTenant = requesterId === userId.toString();
+  const isAssignedTech = Boolean(technicianId && technicianId === userId.toString());
 
-  if (!isManagerOrAdmin && !isOwnerTenant && !isAssignedTech) {
+  if (!isOwnerTenant && userRole === 'tenant') {
+    const ticketTenantId = (ticket.tenant?._id || ticket.tenant)?.toString();
+    const user = await User.findById(userId).select('email');
+    if (user?.email || userContext.email) {
+      const Tenant = mongoose.model('Tenant');
+      const tenants = await Tenant.find({ email: user?.email || userContext.email });
+      const tenantIds = tenants.map(t => t._id.toString());
+      if (ticketTenantId && tenantIds.includes(ticketTenantId)) {
+        isOwnerTenant = true;
+      }
+    }
+  }
+
+  if (userRole === 'manager') {
+    const propIds = await getManagerPropertyIds(userId);
+    const ticketPropId = (ticket.property?._id || ticket.property)?.toString();
+    if (!ticketPropId || !propIds.map(String).includes(ticketPropId)) {
+      throw new AppError('Forbidden: You are not authorized to resolve maintenance tickets on this property.', 403);
+    }
+  } else if (!isAdmin && !isOwnerTenant && !isAssignedTech) {
     throw new AppError('You are not authorized to resolve this maintenance ticket.', 403);
   }
 

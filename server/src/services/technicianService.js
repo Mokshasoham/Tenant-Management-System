@@ -10,6 +10,8 @@ import eventBus from '../platform/events/eventBus.js';
 import NotificationService from './NotificationService.js';
 import { AppError } from '../utils/errorHandling.js';
 import config from '../config/config.js';
+import { isValidEmailAddress } from './emailProvider.js';
+import { hasCanonicalEmailCollision } from '../controllers/authController.js';
 
 export class TechnicianService {
   async getAllTechnicians(query = {}) {
@@ -124,13 +126,13 @@ export class TechnicianService {
     if (!lastName || lastName.length < 2) {
       throw new AppError('Last name is required and must be at least 2 characters.', 400);
     }
-    if (!email || !/^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w{2,})+$/.test(email)) {
+    if (!email || !isValidEmailAddress(email)) {
       throw new AppError('A valid email address is required.', 400);
     }
 
-    // 3. Duplicate Pre-Checks (Returns 409 Conflict)
+    // 3. Duplicate Pre-Checks: exact email first, then canonical Gmail collision (Returns 409 Conflict)
     const existingEmailUser = await technicianRepository.findByEmail(email);
-    if (existingEmailUser) {
+    if (existingEmailUser || (await hasCanonicalEmailCollision(email))) {
       throw new AppError(`A user with email "${email}" already exists. Please use a unique email address.`, 409);
     }
 
@@ -189,7 +191,10 @@ export class TechnicianService {
       emailSent = true;
     } catch (err) {
       emailErrorNotice = err.message;
-      console.warn(`[TechnicianService] Email delivery warning: ${err.message}. Activation URL: ${activationUrl}`);
+      const techIdentifier = tech?.technicianProfile?.employeeId || tech?._id || 'unknown';
+      console.warn(
+        `[TechnicianService] Email delivery warning [${err?.code || 'EMAIL_DELIVERY_WARNING'}] for technician ${techIdentifier}: ${err?.message || 'Unknown email delivery failure'}`
+      );
     }
 
     try {

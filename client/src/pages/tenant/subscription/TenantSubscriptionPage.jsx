@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { subscriptionService, leaseService } from '../../../services/api';
 import { useTheme } from '../../../context/ThemeContext';
+import { useLanguage } from '../../../context/LanguageContext';
 import { cn } from '../../../utils/cn';
 
 // Authoritative fallback plans (Resident Free: 2 leases, Resident Plus: 4 leases, Resident Pro: Unlimited)
@@ -86,6 +87,25 @@ const FALLBACK_TENANT_PLANS = [
 
 export default function TenantSubscriptionPage() {
   const { theme } = useTheme();
+  const { t, formatCurrency } = useLanguage();
+
+  const getLocalizedFeature = (feat) => {
+    if (!feat) return '';
+    const map = {
+      'Manage up to 2 active leases': t('subscription.featManage2Leases', 'Manage up to 2 active leases'),
+      'Manage up to 4 active leases': t('subscription.featManage4Leases', 'Manage up to 4 active leases'),
+      'Unlimited active leases (5+)': t('subscription.featUnlimitedLeases', 'Unlimited active leases (5+)'),
+      'Rent payments & receipts': t('subscription.featRentPayments', 'Rent payments & receipts'),
+      'Utility invoices & bills': t('subscription.featUtilityInvoices', 'Utility invoices & bills'),
+      'Direct landlord messaging': t('subscription.featDirectMessaging', 'Direct landlord messaging'),
+      'Basic resident dashboard': t('subscription.featBasicDashboard', 'Basic resident dashboard'),
+      'Advanced tax & expense reports': t('subscription.featTaxReports', 'Advanced tax & expense reports'),
+      'Priority resident support': t('subscription.featPrioritySupport', 'Priority resident support'),
+      'Lifetime document vault': t('subscription.featLifetimeVault', 'Lifetime document vault'),
+      'Early access to premium features': t('subscription.featEarlyAccess', 'Early access to premium features'),
+    };
+    return map[feat] || feat;
+  };
   const isDark = theme === 'dark';
   const navigate = useNavigate();
 
@@ -233,8 +253,13 @@ export default function TenantSubscriptionPage() {
         throw new Error('Could not initiate upgrade order.');
       }
 
+      const gatewayKey = orderData.keyId || import.meta.env.VITE_RAZORPAY_KEY_ID;
+      if (!gatewayKey) {
+        throw new Error('Payment gateway configuration is missing on server.');
+      }
+
       const options = {
-        key: orderData.keyId || 'rzp_test_SUn7uPXz1VaEa1',
+        key: gatewayKey,
         amount: orderData.amount,
         currency: orderData.currency || 'INR',
         name: 'Tenant Management System',
@@ -344,7 +369,7 @@ export default function TenantSubscriptionPage() {
             )}
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>BACK</span>
+            <span>{t('common.back', 'BACK')}</span>
           </button>
         </div>
 
@@ -367,19 +392,19 @@ export default function TenantSubscriptionPage() {
                 isDark ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400" : "bg-emerald-100 border-emerald-300 text-emerald-800"
               )}>
                 <Sparkles className="w-3 h-3 text-emerald-500" />
-                <span>RESIDENT MEMBERSHIP</span>
+                <span>{t('subscription.residentMembership', 'RESIDENT MEMBERSHIP')}</span>
               </div>
               <h1 className={cn(
                 "text-2xl sm:text-4xl font-black tracking-tight",
                 isDark ? "text-white" : "text-slate-900"
               )}>
-                Upgrade Your Resident Experience
+                {t('subscription.upgradeTitle', 'Upgrade Your Resident Experience')}
               </h1>
               <p className={cn(
                 "text-xs sm:text-sm max-w-xl font-medium leading-relaxed",
                 isDark ? "text-slate-300" : "text-slate-600"
               )}>
-                Choose the plan that fits the way you live, manage, and grow your rental portfolio.
+                {t('subscription.upgradeSubtitle', 'Choose the plan that fits the way you live, manage, and grow your rental portfolio.')}
               </p>
             </div>
 
@@ -399,7 +424,7 @@ export default function TenantSubscriptionPage() {
                   "text-[10px] font-bold uppercase tracking-wider block",
                   isDark ? "text-slate-400" : "text-slate-500"
                 )}>
-                  CURRENT PLAN
+                  {t('subscription.currentPlan', 'CURRENT PLAN')}
                 </span>
                 <span className={cn(
                   "text-base font-black tracking-tight block",
@@ -412,13 +437,13 @@ export default function TenantSubscriptionPage() {
                     "text-[11px] font-bold",
                     isDark ? "text-slate-400" : "text-slate-600"
                   )}>
-                    {usage.isUnlimited ? 'Unlimited leases' : `${maxLimit} lease capacity`}
+                    {usage.isUnlimited ? t('subscription.unlimitedLeases', 'Unlimited leases') : t('subscription.leaseCapacityCount', '{{count}} lease capacity', { count: maxLimit })}
                   </span>
                   <span className={cn(
                     "inline-flex items-center px-2 py-0.2 rounded-full text-[9px] font-black tracking-wide border",
                     isDark ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/30" : "bg-emerald-100 text-emerald-800 border-emerald-300"
                   )}>
-                    ACTIVE
+                    {t('subscription.active', 'ACTIVE')}
                   </span>
                 </div>
               </div>
@@ -448,27 +473,27 @@ export default function TenantSubscriptionPage() {
                     "text-xs font-black uppercase tracking-wider",
                     isDark ? "text-slate-200" : "text-slate-800"
                   )}>
-                    ACTIVE LEASE CAPACITY
+                    {t('subscription.activeLeaseCapacity', 'ACTIVE LEASE CAPACITY')}
                   </span>
                   <span className={cn(
                     "text-xs font-mono font-bold",
                     isDark ? "text-slate-400" : "text-slate-500"
                   )}>
-                    ({currentCount} / {usage.isUnlimited ? '∞ Unlimited' : `${maxLimit} leases used`})
+                    ({currentCount} / {usage.isUnlimited ? t('subscription.unlimited', '∞ Unlimited') : t('subscription.leasesUsed', '{{count}} leases used', { count: maxLimit })})
                   </span>
                 </div>
 
                 {usage.isExceeded ? (
                   <span className="text-xs font-bold text-amber-500 flex items-center gap-1">
-                    <AlertTriangle className="w-3.5 h-3.5" /> Plan limit exceeded (Downgrade safety active)
+                    <AlertTriangle className="w-3.5 h-3.5" /> {t('subscription.planLimitExceeded', 'Plan limit exceeded (Downgrade safety active)')}
                   </span>
                 ) : usage.isAtLimit ? (
                   <span className="text-xs font-bold text-amber-500 flex items-center gap-1">
-                    <AlertTriangle className="w-3.5 h-3.5" /> 0 lease slots remaining (Limit reached)
+                    <AlertTriangle className="w-3.5 h-3.5" /> {t('subscription.zeroSlotsRemaining', '0 lease slots remaining (Limit reached)')}
                   </span>
                 ) : (
                   <span className={cn("text-xs font-bold", isDark ? "text-emerald-400" : "text-emerald-600")}>
-                    {remainingSlots} lease slot{remainingSlots === 1 ? '' : 's'} remaining
+                    {t('subscription.slotsRemaining', '{{count}} lease slots remaining', { count: remainingSlots })}
                   </span>
                 )}
               </div>
@@ -522,7 +547,7 @@ export default function TenantSubscriptionPage() {
               )}
             >
               {retrying ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
-              <span>Retry</span>
+              <span>{t('common.retry', 'Retry')}</span>
             </button>
           </div>
         )}
@@ -535,6 +560,13 @@ export default function TenantSubscriptionPage() {
             const isPlanPro = plan.planId === 'pro';
             const isCurrent = isPlanFree ? (currentPlanId === 'free' || !currentPlanId) : (plan.planId === currentPlanId);
             const PlanIcon = planIcons[plan.planId] || Home;
+            const badgeText = isCurrent
+              ? t("subscription.currentPlan", "CURRENT PLAN")
+              : isPlanPlus
+              ? t("subscription.mostPopular", "MOST POPULAR")
+              : isPlanPro
+              ? t("subscription.bestValue", "BEST VALUE")
+              : t("subscription.free", "FREE");
 
             return (
               <motion.div
@@ -542,7 +574,7 @@ export default function TenantSubscriptionPage() {
                 whileHover={{ y: -5 }}
                 transition={{ duration: 0.25 }}
                 className={cn(
-                  "relative rounded-[30px] border p-6 sm:p-8 flex flex-col justify-between transition-all duration-300 shadow-2xl",
+                  "relative rounded-[30px] border pt-8 pb-6 sm:pt-9 sm:pb-8 px-6 sm:px-8 flex flex-col justify-between transition-all duration-300 shadow-2xl",
                   isDark
                     ? (isPlanPlus
                         ? "bg-gradient-to-b from-[#072421] via-[#041618] to-[#020A0D] border-emerald-400/60 shadow-[0_15px_40px_-10px_rgba(16,185,129,0.25)] ring-1 ring-emerald-400/40 md:-translate-y-2 text-white"
@@ -556,19 +588,21 @@ export default function TenantSubscriptionPage() {
                         : "bg-white border-slate-200 shadow-md text-slate-900")
                 )}
               >
-                {/* Plan Badge */}
-                <div className="absolute -top-3.5 left-1/2 -translate-x-1/2">
+                {/* Floating Plan Badge Centered Over Top Border */}
+                <div className="absolute top-0 left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 w-full max-w-[90%] sm:max-w-[85%] flex justify-center pointer-events-none">
                   <span
                     className={cn(
-                      "px-4 py-1 rounded-full text-[10px] font-black uppercase tracking-wider shadow-lg border",
+                      "inline-flex items-center justify-center px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider shadow-lg border text-center leading-tight break-words max-w-full pointer-events-auto",
                       isCurrent
                         ? (isDark ? "bg-emerald-950 text-emerald-300 border-emerald-500/40" : "bg-emerald-100 text-emerald-800 border-emerald-300")
                         : isPlanPlus
                         ? "bg-gradient-to-r from-emerald-500 to-teal-500 text-white border-emerald-300 shadow-emerald-500/30"
-                        : "bg-gradient-to-r from-cyan-500 to-teal-500 text-white border-cyan-300 shadow-cyan-500/30"
+                        : isPlanPro
+                        ? "bg-gradient-to-r from-cyan-500 to-teal-500 text-white border-cyan-300 shadow-cyan-500/30"
+                        : (isDark ? "bg-slate-800 text-slate-300 border-slate-700" : "bg-slate-100 text-slate-700 border-slate-300")
                     )}
                   >
-                    {isCurrent ? 'CURRENT PLAN' : (isPlanPlus ? 'MOST POPULAR' : 'BEST VALUE')}
+                    {badgeText}
                   </span>
                 </div>
 
@@ -599,13 +633,13 @@ export default function TenantSubscriptionPage() {
                         "text-xl font-black tracking-tight uppercase",
                         isDark ? "text-white" : "text-slate-900"
                       )}>
-                        {plan.planName}
+                        {isPlanFree ? t("subscription.freePlanName", plan.planName) : isPlanPlus ? t("subscription.plusPlanName", plan.planName) : isPlanPro ? t("subscription.proPlanName", plan.planName) : plan.planName}
                       </h3>
                       <p className={cn(
                         "text-xs font-medium mt-1",
                         isDark ? "text-slate-400" : "text-slate-500"
                       )}>
-                        {plan.description || (isPlanPlus ? 'For residents managing multiple homes' : isPlanPro ? 'For comprehensive multi-property residents' : 'For individual renters & single residences')}
+                        {isPlanPlus ? t("subscription.plusPlanDesc", "For residents managing multiple homes") : isPlanPro ? t("subscription.proPlanDesc", "For comprehensive multi-property residents") : t("subscription.freePlanDesc", "For individual renters & single residences")}
                       </p>
                     </div>
                   </div>
@@ -622,7 +656,7 @@ export default function TenantSubscriptionPage() {
                       "text-xs font-bold uppercase tracking-wider",
                       isDark ? "text-slate-400" : "text-slate-500"
                     )}>
-                      / month
+                      {t('subscription.perMonth', '/ month')}
                     </span>
                   </div>
 
@@ -635,9 +669,9 @@ export default function TenantSubscriptionPage() {
                       "flex items-center justify-between text-[10px] font-black uppercase tracking-wider",
                       isDark ? "text-slate-400" : "text-slate-500"
                     )}>
-                      <span>LEASE CAPACITY</span>
+                      <span>{t("subscription.activeLeaseCapacity", "LEASE CAPACITY")}</span>
                       <span className={isPlanPlus ? (isDark ? 'text-emerald-400' : 'text-emerald-600 font-bold') : isPlanPro ? (isDark ? 'text-cyan-400' : 'text-cyan-600 font-bold') : (isDark ? 'text-slate-300' : 'text-slate-700')}>
-                        {plan.maxLeases >= 999999 ? 'Unlimited (5+)' : `${plan.maxLeases} Leases`}
+                        {plan.maxLeases >= 999999 ? t("subscription.unlimitedLeases", "Unlimited") : t("subscription.leaseCapacity", { count: plan.maxLeases })}
                       </span>
                     </div>
 
@@ -647,7 +681,7 @@ export default function TenantSubscriptionPage() {
                         "text-xs font-bold",
                         isDark ? "text-slate-200" : "text-slate-800"
                       )}>
-                        {plan.maxLeases >= 999999 ? 'Unlimited active leases (5+)' : `Up to ${plan.maxLeases} active leases`}
+                        {plan.maxLeases >= 999999 ? t("subscription.unlimitedLeases", "Unlimited active leases") : t("subscription.leaseCapacity", { count: plan.maxLeases })}
                       </span>
                     </div>
 
@@ -674,7 +708,7 @@ export default function TenantSubscriptionPage() {
                       "text-[10px] font-black uppercase tracking-wider block",
                       isDark ? "text-slate-400" : "text-slate-500"
                     )}>
-                      INCLUDED FEATURES
+                      {t("subscription.includedFeatures", "INCLUDED FEATURES")}
                     </span>
 
                     <div className="space-y-2.5">
@@ -701,7 +735,7 @@ export default function TenantSubscriptionPage() {
                           >
                             <Check className="w-2.5 h-2.5 stroke-[3]" />
                           </div>
-                          <span className={cn("font-medium leading-tight", isDark ? "text-slate-300" : "text-slate-700")}>{feat}</span>
+                          <span className={cn("font-medium leading-tight", isDark ? "text-slate-300" : "text-slate-700")}>{getLocalizedFeature(feat)}</span>
                         </div>
                       ))}
                     </div>
@@ -721,7 +755,7 @@ export default function TenantSubscriptionPage() {
                       )}
                     >
                       <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                      <span>Current Plan</span>
+                      <span>{t("subscription.currentPlan", "Current Plan")}</span>
                     </button>
                   ) : isPlanFree ? (
                     <button
@@ -734,7 +768,7 @@ export default function TenantSubscriptionPage() {
                       )}
                     >
                       <Check className="w-4 h-4 text-slate-400" />
-                      <span>Included Base Tier</span>
+                      <span>{t("subscription.currentPlan", "Included Base Tier")}</span>
                     </button>
                   ) : (
                     <button
@@ -751,11 +785,24 @@ export default function TenantSubscriptionPage() {
                       {upgradingPlanId === plan.planId ? (
                         <>
                           <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Processing...</span>
+                          <span>{t('common.processing', 'Processing...')}</span>
                         </>
                       ) : (
                         <>
-                          <span>Upgrade to {isPlanPlus ? 'Plus' : 'Pro'}</span>
+                          <span>
+                            {t('subscription.upgradeTo', 'Upgrade to {{plan}}', {
+                              plan: isPlanPlus
+                                ? t('subscription.plus', 'Plus')
+                                : isPlanPro
+                                ? t('subscription.pro', 'Pro')
+                                : (plan.planName || t('subscription.plan', 'Plan')),
+                              PLAN: isPlanPlus
+                                ? t('subscription.plus', 'Plus')
+                                : isPlanPro
+                                ? t('subscription.pro', 'Pro')
+                                : (plan.planName || t('subscription.plan', 'Plan')),
+                            })}
+                          </span>
                           <ArrowRight className="w-3.5 h-3.5" />
                         </>
                       )}
@@ -778,7 +825,7 @@ export default function TenantSubscriptionPage() {
               isDark ? "text-white" : "text-slate-900"
             )}>
               <Sparkles className="w-4 h-4 text-emerald-500" />
-              <span>Why Upgrade?</span>
+              <span>{t("subscription.upgradeTitle", "Why Upgrade?")}</span>
             </h3>
             <p className={cn("text-xs font-medium", isDark ? "text-slate-400" : "text-slate-500")}>
               Maximize your rental flexibility with enterprise-grade resident tools.
@@ -793,11 +840,11 @@ export default function TenantSubscriptionPage() {
               <div className="flex items-center gap-2 text-emerald-500">
                 <Building2 className="w-4 h-4" />
                 <span className={cn("text-xs font-black uppercase tracking-wider", isDark ? "text-white" : "text-slate-900")}>
-                  Multiple Leases
+                  {t('subscription.pillarMultipleLeases', 'Multiple Leases')}
                 </span>
               </div>
               <p className={cn("text-[11px] font-medium leading-relaxed", isDark ? "text-slate-400" : "text-slate-600")}>
-                Manage more rental properties simultaneously from one consolidated account.
+                {t('subscription.pillarMultipleLeasesDesc', 'Manage more rental properties simultaneously from one consolidated account.')}
               </p>
             </div>
 
@@ -808,11 +855,11 @@ export default function TenantSubscriptionPage() {
               <div className="flex items-center gap-2 text-teal-500">
                 <ShieldCheck className="w-4 h-4" />
                 <span className={cn("text-xs font-black uppercase tracking-wider", isDark ? "text-white" : "text-slate-900")}>
-                  Priority Support
+                  {t('subscription.pillarPrioritySupport', 'Priority Support')}
                 </span>
               </div>
               <p className={cn("text-[11px] font-medium leading-relaxed", isDark ? "text-slate-400" : "text-slate-600")}>
-                Get accelerated resolution and direct staff assistance when you need it.
+                {t('subscription.pillarPrioritySupportDesc', 'Get accelerated resolution and direct staff assistance when you need it.')}
               </p>
             </div>
 
@@ -823,11 +870,11 @@ export default function TenantSubscriptionPage() {
               <div className="flex items-center gap-2 text-cyan-500">
                 <TrendingUp className="w-4 h-4" />
                 <span className={cn("text-xs font-black uppercase tracking-wider", isDark ? "text-white" : "text-slate-900")}>
-                  Advanced Insights
+                  {t('subscription.pillarAdvancedInsights', 'Advanced Insights')}
                 </span>
               </div>
               <p className={cn("text-[11px] font-medium leading-relaxed", isDark ? "text-slate-400" : "text-slate-600")}>
-                Access rich payment analytics, expense charts, and tax-ready PDF exports.
+                {t('subscription.pillarAdvancedInsightsDesc', 'Access rich payment analytics, expense charts, and tax-ready PDF exports.')}
               </p>
             </div>
 
@@ -838,11 +885,11 @@ export default function TenantSubscriptionPage() {
               <div className="flex items-center gap-2 text-amber-500">
                 <FolderLock className="w-4 h-4" />
                 <span className={cn("text-xs font-black uppercase tracking-wider", isDark ? "text-white" : "text-slate-900")}>
-                  Secure Documents
+                  {t('subscription.pillarSecureDocuments', 'Secure Documents')}
                 </span>
               </div>
               <p className={cn("text-[11px] font-medium leading-relaxed", isDark ? "text-slate-400" : "text-slate-600")}>
-                Permanent encrypted vault for all your lease agreements, bills, and receipts.
+                {t('subscription.pillarSecureDocumentsDesc', 'Permanent encrypted vault for all your lease agreements, bills, and receipts.')}
               </p>
             </div>
           </div>
@@ -873,13 +920,13 @@ export default function TenantSubscriptionPage() {
                 isDark ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-400" : "bg-emerald-100 border-emerald-300 text-emerald-800"
               )}>
                 <Layers className="w-3.5 h-3.5 text-emerald-500" />
-                <span>✦ PLAN COMPARISON</span>
+                <span>✦ {t("subscription.featuresComparison", "PLAN COMPARISON")}</span>
               </div>
               <h2 className={cn(
                 "text-2xl sm:text-3xl font-black tracking-tight",
                 isDark ? "text-white" : "text-slate-900"
               )}>
-                Compare Plan Features
+                {t("subscription.featuresComparison", "Compare Plan Features")}
               </h2>
               <p className={cn(
                 "text-xs sm:text-sm font-medium",
@@ -900,12 +947,12 @@ export default function TenantSubscriptionPage() {
                     "text-[10px] font-black uppercase tracking-widest pb-3",
                     isDark ? "text-slate-400" : "text-slate-500"
                   )}>
-                    FEATURE BREAKDOWN
+                    {t("subscription.featuresComparison", "FEATURE BREAKDOWN")}
                   </div>
 
                   {/* Col 2: FREE Header Card */}
                   <div className="flex flex-col h-full justify-end">
-                    <div className="h-6 mb-1" />
+                    <div className="min-h-[24px] mb-1" />
                     <div className={cn(
                       "w-full p-3.5 sm:p-4 rounded-2xl border text-center space-y-1 shadow-sm box-border",
                       isDark ? "bg-slate-900/60 border-slate-800/80" : "bg-slate-100 border-slate-200"
@@ -914,25 +961,25 @@ export default function TenantSubscriptionPage() {
                         "text-[10px] font-black uppercase tracking-wider block",
                         isDark ? "text-slate-400" : "text-slate-500"
                       )}>
-                        FREE
+                        {t('subscription.free', 'FREE')}
                       </span>
                       <span className={cn(
                         "text-base sm:text-lg font-black block tracking-tight",
                         isDark ? "text-white" : "text-slate-900"
                       )}>
-                        ₹0 <span className={cn("text-[10px] font-normal", isDark ? "text-slate-500" : "text-slate-400")}>/mo</span>
+                        ₹0 <span className={cn("text-[10px] font-normal", isDark ? "text-slate-500" : "text-slate-400")}>{t('subscription.perMonth', '/mo')}</span>
                       </span>
                       <span className={cn("text-[10px] font-bold block", isDark ? "text-slate-400" : "text-slate-600")}>
-                        2 leases
+                        {t('subscription.leaseCapacityCount', '{{count}} lease capacity', { count: 2 })}
                       </span>
                     </div>
                   </div>
 
                   {/* Col 3: PLUS Header Card */}
                   <div className="flex flex-col h-full justify-end">
-                    <div className="h-6 mb-1 flex items-center justify-center">
-                      <span className="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 text-white text-[8px] font-black tracking-widest uppercase shadow-md whitespace-nowrap border border-emerald-300/40">
-                        MOST POPULAR
+                    <div className="min-h-[24px] mb-1 flex items-center justify-center">
+                      <span className="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 text-white text-[8px] font-black tracking-widest uppercase shadow-md border border-emerald-300/40 text-center leading-tight break-words max-w-full">
+                        {t('subscription.mostPopular', 'MOST POPULAR')}
                       </span>
                     </div>
                     <div className={cn(
@@ -945,25 +992,25 @@ export default function TenantSubscriptionPage() {
                         "text-[10px] font-black uppercase tracking-wider block",
                         isDark ? "text-emerald-400" : "text-emerald-700"
                       )}>
-                        ✦ PLUS
+                        ✦ {t('subscription.plus', 'PLUS')}
                       </span>
                       <span className={cn(
                         "text-base sm:text-lg font-black block tracking-tight",
                         isDark ? "text-white" : "text-slate-900"
                       )}>
-                        ₹499 <span className={cn("text-[10px] font-normal", isDark ? "text-emerald-400/70" : "text-emerald-600")}>/mo</span>
+                        ₹499 <span className={cn("text-[10px] font-normal", isDark ? "text-emerald-400/70" : "text-emerald-600")}>{t('subscription.perMonth', '/mo')}</span>
                       </span>
                       <span className={cn("text-[10px] font-bold block", isDark ? "text-emerald-300" : "text-emerald-800")}>
-                        4 leases
+                        {t('subscription.leaseCapacityCount', '{{count}} lease capacity', { count: 4 })}
                       </span>
                     </div>
                   </div>
 
                   {/* Col 4: PRO Header Card */}
                   <div className="flex flex-col h-full justify-end">
-                    <div className="h-6 mb-1 flex items-center justify-center">
-                      <span className="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-cyan-500 to-teal-500 text-white text-[8px] font-black tracking-widest uppercase shadow-md whitespace-nowrap border border-cyan-300/40">
-                        BEST VALUE
+                    <div className="min-h-[24px] mb-1 flex items-center justify-center">
+                      <span className="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-cyan-500 to-teal-500 text-white text-[8px] font-black tracking-widest uppercase shadow-md border border-cyan-300/40 text-center leading-tight break-words max-w-full">
+                        {t('subscription.bestValue', 'BEST VALUE')}
                       </span>
                     </div>
                     <div className={cn(
@@ -976,16 +1023,16 @@ export default function TenantSubscriptionPage() {
                         "text-[10px] font-black uppercase tracking-wider block",
                         isDark ? "text-cyan-400" : "text-cyan-700"
                       )}>
-                        ♛ PRO
+                        ♛ {t('subscription.pro', 'PRO')}
                       </span>
                       <span className={cn(
                         "text-base sm:text-lg font-black block tracking-tight",
                         isDark ? "text-white" : "text-slate-900"
                       )}>
-                        ₹999 <span className={cn("text-[10px] font-normal", isDark ? "text-cyan-400/70" : "text-cyan-600")}>/mo</span>
+                        ₹999 <span className={cn("text-[10px] font-normal", isDark ? "text-cyan-400/70" : "text-cyan-600")}>{t("subscription.perMonth", "/mo")}</span>
                       </span>
                       <span className={cn("text-[10px] font-bold block", isDark ? "text-cyan-300" : "text-cyan-800")}>
-                        Unlimited (5+)
+                        {t("subscription.unlimited5Plus", "Unlimited (5+)")}
                       </span>
                     </div>
                   </div>
@@ -1010,7 +1057,7 @@ export default function TenantSubscriptionPage() {
                         <Building2 className="w-3.5 h-3.5 text-emerald-500" />
                       </div>
                       <span className={cn("text-xs font-bold tracking-tight", isDark ? "text-white" : "text-slate-900")}>
-                        Active Leases
+                        {t("subscription.rowActiveLeases", "Active Leases")}
                       </span>
                     </div>
 
@@ -1037,7 +1084,7 @@ export default function TenantSubscriptionPage() {
                         "px-3.5 py-1 rounded-full border font-mono font-bold text-xs shadow-sm",
                         isDark ? "bg-cyan-500/15 border-cyan-500/35 text-cyan-300" : "bg-cyan-100 border-cyan-300 text-cyan-800"
                       )}>
-                        Unlimited (5+)
+                        {t("subscription.unlimited5Plus", "Unlimited (5+)")}
                       </span>
                     </div>
                   </div>
@@ -1056,7 +1103,7 @@ export default function TenantSubscriptionPage() {
                         <CreditCard className="w-3.5 h-3.5 text-emerald-500" />
                       </div>
                       <span className={cn("text-xs font-medium", isDark ? "text-slate-200" : "text-slate-700")}>
-                        Rent Payments &amp; Receipts
+                        {t("subscription.rowRentPayments", "Rent Payments & Receipts")}
                       </span>
                     </div>
 
@@ -1102,7 +1149,7 @@ export default function TenantSubscriptionPage() {
                         <FileText className="w-3.5 h-3.5 text-emerald-500" />
                       </div>
                       <span className={cn("text-xs font-medium", isDark ? "text-slate-200" : "text-slate-700")}>
-                        Utility Invoices &amp; Bills
+                        {t("subscription.rowUtilityInvoices", "Utility Invoices & Bills")}
                       </span>
                     </div>
 
@@ -1148,7 +1195,7 @@ export default function TenantSubscriptionPage() {
                         <MessageSquare className="w-3.5 h-3.5 text-emerald-500" />
                       </div>
                       <span className={cn("text-xs font-medium", isDark ? "text-slate-200" : "text-slate-700")}>
-                        Direct Landlord Messaging
+                        {t("subscription.rowDirectMessaging", "Direct Landlord Messaging")}
                       </span>
                     </div>
 
@@ -1194,7 +1241,7 @@ export default function TenantSubscriptionPage() {
                         <TrendingUp className="w-3.5 h-3.5 text-emerald-500" />
                       </div>
                       <span className={cn("text-xs font-medium", isDark ? "text-slate-200" : "text-slate-700")}>
-                        Advanced Tax &amp; Expense Reports
+                        {t("subscription.rowTaxReports", "Advanced Tax & Expense Reports")}
                       </span>
                     </div>
 
@@ -1235,7 +1282,7 @@ export default function TenantSubscriptionPage() {
                         <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
                       </div>
                       <span className={cn("text-xs font-medium", isDark ? "text-slate-200" : "text-slate-700")}>
-                        Priority Resident Support
+                        {t("subscription.rowPrioritySupport", "Priority Resident Support")}
                       </span>
                     </div>
 
@@ -1276,7 +1323,7 @@ export default function TenantSubscriptionPage() {
                         <FolderLock className="w-3.5 h-3.5 text-cyan-500" />
                       </div>
                       <span className={cn("text-xs font-medium", isDark ? "text-slate-200" : "text-slate-700")}>
-                        Lifetime Document Vault &amp; Early Access
+                        {t("subscription.rowLifetimeVault", "Lifetime Document Vault & Early Access")}
                       </span>
                     </div>
 
@@ -1305,8 +1352,8 @@ export default function TenantSubscriptionPage() {
                   "pt-6 mt-4 border-t flex flex-col sm:flex-row items-center justify-between text-xs gap-2 px-3 sm:px-4",
                   isDark ? "border-slate-800/60 text-slate-400" : "border-slate-200 text-slate-600"
                 )}>
-                  <span className="font-medium">Choose the plan that fits your rental portfolio.</span>
-                  <span className={cn("text-[11px]", isDark ? "text-slate-500" : "text-slate-400")}>Plans can be upgraded as your leasing needs grow.</span>
+                  <span className="font-medium">{t("subscription.footerChoosePlan", "Choose the plan that fits your rental portfolio.")}</span>
+                  <span className={cn("text-[11px]", isDark ? "text-slate-500" : "text-slate-400")}>{t("subscription.footerUpgradeNote", "Plans can be upgraded as your leasing needs grow.")}</span>
                 </div>
               </div>
             </div>

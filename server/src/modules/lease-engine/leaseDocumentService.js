@@ -4,7 +4,8 @@ import Property from '../../models/Property.js';
 import Tenant from '../../models/Tenant.js';
 import User from '../../models/User.js';
 import FileMetadata from '../../models/FileMetadata.js';
-import { uploadFileBuffer } from '../../services/fileService.js';
+import path from 'path';
+import { uploadFileBuffer, deleteFileFromStorage } from '../../services/fileService.js';
 import { buildLeaseEngineInput } from './leaseDataMapper.js';
 import { generateLeaseAgreement, computeSha256 } from './core/index.js';
 import { renderOnePageLeaseBuffer } from '../../services/pdfService.js';
@@ -79,13 +80,7 @@ export async function generateAndStoreLeasePDF({ leaseId, user, forceRegenerate 
 
   const filename = `lease_${lease.leaseNumber}_${versionString}.pdf`;
 
-  // Mark previous active document metadata records as 'superseded' (never delete old versions)
-  await FileMetadata.updateMany(
-    { relatedEntity: lease._id, category: 'leases', status: 'active' },
-    { $set: { status: 'superseded' } }
-  );
-
-  // Store file in FileStorage & FileMetadata
+  // Upload new lease PDF FIRST so prior active versions remain active if upload fails (e.g. R2 503)
   const record = await uploadFileBuffer({
     buffer: pdfBuffer,
     filename,
@@ -95,26 +90,72 @@ export async function generateAndStoreLeasePDF({ leaseId, user, forceRegenerate 
     relatedModelName: 'Lease',
   });
 
-  // Attach metadata attributes to FileMetadata document
-  record.sha256 = sha256Hash;
-  record.documentVersion = versionString;
-  record.templateVersion = templateVersion;
-  record.status = 'active';
-  if (user) record.uploader = user._id;
-  await record.save();
+  const isNewUpload = Boolean(record && !record._isDeduplicated && record.key);
+  let priorActiveId = null;
+  let supersededApplied = false;
 
-  // Attach lightweight reference to lease.documents
-  const hasExistingRef = lease.documents.some(d => d.fileId && d.fileId.toString() === record._id.toString());
-  if (!hasExistingRef) {
-    lease.documents.push({
-      fileId: record._id,
-      name: filename,
-      url: record.url,
-      uploadedAt: new Date(),
+  try {
+    // Attach metadata attributes to FileMetadata document
+    record.sha256 = sha256Hash;
+    record.documentVersion = versionString;
+    record.templateVersion = templateVersion;
+    record.status = 'active';
+    if (user) record.uploader = user._id;
+    await record.save();
+
+    // Capture the previously active doc ID (if any) via findOne so rollback restores only that version
+    const priorActiveDoc = await FileMetadata.findOne({
+      relatedEntity: lease._id,
+      category: 'leases',
+      status: 'active',
+      _id: { $ne: record._id },
     });
+    priorActiveId = priorActiveDoc?._id || null;
+
+    // Mark previous active document metadata records as 'superseded' (excluding the new record)
+    await FileMetadata.updateMany(
+      { relatedEntity: lease._id, category: 'leases', status: 'active', _id: { $ne: record._id } },
+      { $set: { status: 'superseded' } }
+    );
+    supersededApplied = true;
+
+    // Attach lightweight reference to lease.documents
+    const hasExistingRef = lease.documents.some(d => d.fileId && d.fileId.toString() === record._id.toString());
+    if (!hasExistingRef) {
+      lease.documents.push({
+        fileId: record._id,
+        name: filename,
+        url: record.url,
+        uploadedAt: new Date(),
+      });
+    }
+    lease.leaseVersion = revision;
+    await lease.save();
+  } catch (err) {
+    if (supersededApplied && priorActiveId) {
+      await FileMetadata.updateMany(
+        { _id: priorActiveId },
+        { $set: { status: 'active' } }
+      ).catch((restoreErr) => {
+        logger.error(`[leaseDocumentService Rollback] Failed to restore prior active lease doc: ${restoreErr.message}`);
+      });
+    }
+    if (isNewUpload) {
+      try {
+        await deleteFileFromStorage(record.key, path.basename(record.key), {
+          storageProvider: record.storageProvider,
+          storageBucket: record.storageBucket || null,
+          url: record.url,
+          forceMetadataCleanup: true, // Strictly pre-commit rollback
+        });
+      } catch (rollbackErr) {
+        logger.error(
+          `[leaseDocumentService Rollback] Failed to clean up ${record.key} (provider=${record.storageProvider || 'unknown'}, bucket=${record.storageBucket || 'none'}): ${rollbackErr.message}`
+        );
+      }
+    }
+    throw err;
   }
-  lease.leaseVersion = revision;
-  await lease.save();
 
   logger.info(`[leaseDocumentService] Successfully generated & stored Enterprise Lease PDF (FileId: ${record._id}, SHA256: ${sha256Hash.slice(0, 8)}...)`);
 

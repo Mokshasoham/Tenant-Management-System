@@ -8,7 +8,8 @@ export const authService = {
   changePassword: (data) => apiClient.post('/auth/change-password', data),
   logout: () => apiClient.post('/auth/logout'),
   forgotPassword: (data) => apiClient.post('/auth/forgot-password', data),
-  resetPassword: (token, data) => apiClient.post(`/auth/reset-password/${token}`, data),
+  validateResetToken: (token) => apiClient.post('/auth/reset-password/validate', { token }),
+  resetPassword: (token, data) => apiClient.post('/auth/reset-password', { ...data, token }),
   verifyEmail: (token) => apiClient.get(`/auth/verify-email/${token}`),
   googleAuth: (idToken, role) => apiClient.post('/auth/google', { idToken, role }),
   verify2FALogin: (data) => apiClient.post('/auth/login/2fa', data),
@@ -87,12 +88,13 @@ export const leaseService = {
   getLeaseStats: () => apiClient.get('/leases/stats'),
   signLease: (id, data) => apiClient.post(`/leases/${id}/sign`, data),
   counterSignLease: (id, data) => apiClient.post(`/leases/${id}/manager-sign`, data),
+  generateLeasePdf: (id, data = { forceRegenerate: false }) => apiClient.post(`/leases/${id}/generate-pdf`, data),
   getLeaseChecklist: (id) => apiClient.get(`/leases/${id}/checklist?t=${Date.now()}`),
   // Manager Renewal & Move-Out operations
   getRenewalRequests: () => apiClient.get('/renewals'),
   approveRenewal: (id) => apiClient.put(`/renewals/${id}/approve`),
   rejectRenewal: (id, rejectionReason) => apiClient.put(`/renewals/${id}/reject`, { rejectionReason }),
-  getMoveOutRequests: () => apiClient.get('/leases/move-outs'),
+  getMoveOutRequests: (params) => apiClient.get('/leases/move-outs', { params }),
   scheduleInspection: (data) => apiClient.post('/inspection', data),
   completeInspection: (id, data) => apiClient.put(`/inspection/${id}`, data),
   processDepositRefund: (data) => apiClient.post('/deposit/refund', data),
@@ -147,14 +149,14 @@ export const billService = {
 
 export const messageService = {
   sendMessage: (data) => apiClient.post('/messages', data),
-  getConversations: () => apiClient.get('/messages/conversations'),
+  getConversations: (params) => apiClient.get('/messages/conversations', { params }),
   getAvailableUsers: () => apiClient.get('/messages/available-users'),
-  getMessages: (otherUserId) => apiClient.get(`/messages/${otherUserId}`),
+  getMessages: (otherUserId, params) => apiClient.get(`/messages/${otherUserId}`, { params }),
   markAsRead: (senderId) => apiClient.put(`/messages/read/${senderId}`),
   uploadAttachment: (formData) => apiClient.post('/messages/upload', formData, {
     headers: { 'Content-Type': 'multipart/form-data' }
   }),
-  searchMessages: (query) => apiClient.get('/messages/search', { params: { query } }),
+  searchMessages: (query, params = {}) => apiClient.get('/messages/search', { params: { query, ...params } }),
   deleteMessage: (messageId) => apiClient.delete(`/messages/${messageId}`),
 };
 
@@ -238,6 +240,7 @@ export const notificationService = {
   
   // --- Versioned V1 Notification endpoints ---
   getV1Notifications: (params) => apiClient.get('/v1/notifications', { params }),
+  getCalendarSummary: (params) => apiClient.get('/v1/notifications/calendar-summary', { params }),
   getCalendarAgenda: (params) => apiClient.get('/v1/notifications/calendar', { params }),
   getEventStats: () => apiClient.get('/v1/notifications/stats'),
   archiveNotification: (id) => apiClient.put(`/v1/notifications/${id}/archive`),
@@ -256,8 +259,8 @@ export const analyticsService = {
 
 export const bookingService = {
   requestBooking: (data) => apiClient.post('/bookings/request', data),
-  getMyBookings: () => apiClient.get('/bookings/my'),
-  getManagerBookings: () => apiClient.get('/bookings/manager'),
+  getMyBookings: (params) => apiClient.get('/bookings/my', { params }),
+  getManagerBookings: (params) => apiClient.get('/bookings/manager', { params }),
   getBookingById: (id) => apiClient.get(`/bookings/${id}`),
   updateBookingStatus: (id, data) => apiClient.put(`/bookings/${id}/status`, data),
   cancelBooking: (id, data) => apiClient.post('/bookings/' + id + '/cancel', data),
@@ -274,7 +277,7 @@ export const bookingService = {
 };
 
 export const reviewService = {
-  getPropertyReviews: (propertyId) => apiClient.get(`/reviews/property/${propertyId}`),
+  getPropertyReviews: (propertyId, params) => apiClient.get(`/reviews/property/${propertyId}`, { params }),
   createReview: (data) => apiClient.post('/reviews', data),
   updateReview: (id, data) => apiClient.put(`/reviews/${id}`, data),
   deleteReview: (id) => apiClient.delete(`/reviews/${id}`),
@@ -337,6 +340,8 @@ export const visitService = {
   getMyVisits: () => apiClient.get('/visits/my-visits'),
   getManagerVisits: () => apiClient.get('/visits/manager-visits'),
   updateVisitStatus: (id, data) => apiClient.patch(`/visits/${id}/status`, data),
+  proposeReschedule: (id, data) => apiClient.post(`/visits/${id}/reschedule`, data),
+  respondReschedule: (id, data) => apiClient.post(`/visits/${id}/respond-reschedule`, data),
   submitFeedback: (id, data) => apiClient.post(`/visits/${id}/feedback`, data),
   setNotInterested: (id) => apiClient.post(`/visits/${id}/not-interested`),
 };

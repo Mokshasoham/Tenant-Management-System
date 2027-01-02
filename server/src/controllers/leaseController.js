@@ -10,12 +10,13 @@ import DepositSettlement from '../models/DepositSettlement.js';
 import AutoPay from '../models/AutoPay.js';
 import { AppError, asyncHandler } from '../utils/errorHandling.js';
 import logger from '../utils/logger.js';
-import { leaseLifecycleService } from '../modules/lease-engine/leaseLifecycleService.js';
+import { leaseLifecycleService, hasRequiredLeaseSignatures } from '../modules/lease-engine/leaseLifecycleService.js';
 import { calculateNextPaymentDue } from '../utils/paymentSchedule.js';
 import { resolvePropertyUrls } from './propertyController.js';
 import { resolveLeaseLifecycle, computeLeasePaymentSummary, isLeaseAuthoritativelyActive } from '../utils/leaseLifecycle.js';
 import { getAuthenticatedTenant, isTenantRole, getTenantUserForCapacity } from '../utils/tenantHelper.js';
 import { withTenantCapacityLock, assertAndReserveCapacity } from '../services/subscriptionService.js';
+import { normalizePagination } from '../utils/paginationHelper.js';
 
 export const resolveLeaseUrls = (lease, req) => {
   if (!lease) return lease;
@@ -61,6 +62,7 @@ export const getMyLease = asyncHandler(async (req, res) => {
   // Exact single authoritative tenant ID — strictly isolated, zero phone/name matching
   const allLeases = await Lease.find({ tenant: tenant._id })
     .sort({ createdAt: -1 })
+    .limit(100)
     .populate({
       path: 'property',
       select: 'name address city state zipCode type bedrooms bathrooms floor totalFloors squareFeet furnishing rentAmount depositAmount amenities images videos media virtualTourUrl coverImage manager location geo owner',
@@ -106,7 +108,16 @@ export const getMyLease = asyncHandler(async (req, res) => {
       lease.save().catch(e => logger.warn('[LAZY LEASE SYNC ERROR]', e));
     } else if (lease.status === 'pending' && lifecycle.effectiveStatus === 'active') {
       lease.status = 'active';
-      lease.save().catch(e => logger.warn('[LAZY LEASE ACTIVATE ERROR]', e));
+      lease.save()
+        .then(() => {
+          if (hasRequiredLeaseSignatures(lease) && lease.documentGeneration?.status !== 'completed') {
+            return leaseLifecycleService.dispatch('LEASE_ACTIVATED', {
+              leaseId: lease._id,
+              user,
+            });
+          }
+        })
+        .catch(e => logger.warn('[LAZY LEASE ACTIVATE ERROR]', e));
     }
 
     const resolved = resolveLeaseUrls(lease, req);
@@ -204,6 +215,7 @@ export const getMyLeaseHistory = asyncHandler(async (req, res) => {
   // Exact single authoritative tenant ID — strictly isolated, zero phone/name matching
   const allLeases = await Lease.find({ tenant: tenant._id })
     .sort({ endDate: -1, createdAt: -1 })
+    .limit(100)
     .populate({
       path: 'property',
       select: 'name address city state zipCode type bedrooms bathrooms floor totalFloors squareFeet furnishing rentAmount depositAmount amenities images videos media virtualTourUrl coverImage manager location geo owner',
@@ -275,7 +287,8 @@ export const getMyLeaseHistory = asyncHandler(async (req, res) => {
 import { getAuthenticatedUserId, getManagerPropertyIds } from '../utils/managerHelper.js';
 
 export const getAllLeases = asyncHandler(async (req, res) => {
-  const { page = 1, limit = 10, status, propertyId, tenantId, moveOutStatus, leaseDecision, filter: queryFilter } = req.query;
+  const { status, propertyId, tenantId, moveOutStatus, leaseDecision, filter: queryFilter } = req.query;
+  const { page, limit, skip } = normalizePagination(req.query, { defaultLimit: 10, maxLimit: 100 });
   const userId = getAuthenticatedUserId(req);
   const now = new Date();
 
@@ -305,12 +318,7 @@ export const getAllLeases = asyncHandler(async (req, res) => {
       return res.status(200).json({
         success: true,
         data: [],
-        pagination: {
-          page: parseInt(page),
-          limit: parseInt(limit),
-          total: 0,
-          pages: 0,
-        },
+        pagination: { page, limit, total: 0, pages: 0 },
       });
     }
     if (filter.property) {
@@ -318,12 +326,7 @@ export const getAllLeases = asyncHandler(async (req, res) => {
         return res.status(200).json({
           success: true,
           data: [],
-          pagination: {
-            page: parseInt(page),
-            limit: parseInt(limit),
-            total: 0,
-            pages: 0,
-          },
+          pagination: { page, limit, total: 0, pages: 0 },
         });
       }
     } else {
@@ -347,12 +350,10 @@ export const getAllLeases = asyncHandler(async (req, res) => {
     filter._id = { $in: unpaidPayments };
   }
 
-  const skip = (page - 1) * limit;
-
   const leases = await Lease.find(filter)
     .sort({ createdAt: -1 })
     .skip(skip)
-    .limit(parseInt(limit))
+    .limit(limit)
     .populate('property', 'name address rentAmount')
     .populate('tenant', 'firstName lastName email phone')
     .populate('createdBy', 'firstName lastName')
@@ -403,18 +404,14 @@ export const getAllLeases = asyncHandler(async (req, res) => {
   res.status(200).json({
     success: true,
     data: enrichedLeases,
-    pagination: {
-      page: parseInt(page),
-      limit: parseInt(limit),
-      total,
-      pages: Math.ceil(total / limit),
-    },
+    pagination: { page, limit, total, pages: Math.ceil(total / limit) },
   });
 });
 
 export const getMoveOutRequests = asyncHandler(async (req, res) => {
   const userId = getAuthenticatedUserId(req);
   const now = new Date();
+  const { page, limit, skip } = normalizePagination(req.query, { defaultLimit: 20, maxLimit: 100 });
   const filter = {
     $or: [
       { moveOutStatus: { $in: ['requested', 'inspection_scheduled', 'inspection_completed', 'refund_processing', 'completed'] } },
@@ -425,16 +422,28 @@ export const getMoveOutRequests = asyncHandler(async (req, res) => {
   if (req.user?.role === 'manager') {
     const propIds = await getManagerPropertyIds(userId);
     if (propIds.length === 0) {
-      return res.status(200).json({ success: true, data: [] });
+      return res.status(200).json({ success: true, data: [], pagination: { page, limit, total: 0, pages: 0 }, activeCount: 0 });
     }
     filter.property = { $in: propIds };
   }
 
-  const leases = await Lease.find(filter)
-    .sort({ moveOutNoticeDate: -1, updatedAt: -1 })
-    .populate('property', 'name address rentAmount')
-    .populate('tenant', 'firstName lastName email phone')
-    .populate('createdBy', 'firstName lastName');
+  const [leases, total, activeCount] = await Promise.all([
+    Lease.find(filter)
+      .sort({ moveOutNoticeDate: -1, updatedAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .populate('property', 'name address rentAmount')
+      .populate('tenant', 'firstName lastName email phone')
+      .populate('createdBy', 'firstName lastName'),
+    Lease.countDocuments(filter),
+    Lease.countDocuments({
+      ...filter,
+      $or: [
+        { moveOutStatus: { $in: ['requested', 'inspection_scheduled', 'inspection_completed', 'refund_processing'] } },
+        { leaseDecision: 'moving_out', moveOutStatus: { $ne: 'completed' } }
+      ]
+    })
+  ]);
 
   const leaseIds = leases.map(l => l._id);
   const [payments, inspections, settlements] = await Promise.all([
@@ -486,12 +495,104 @@ export const getMoveOutRequests = asyncHandler(async (req, res) => {
     };
   });
 
-  res.status(200).json({ success: true, data: enriched });
+  res.status(200).json({ success: true, data: enriched, pagination: { page, limit, total, pages: Math.ceil(total / limit) }, activeCount });
 });
+
+const isAdminCaller = (user) => Boolean(
+  user?.role === 'super_admin' ||
+  user?.isSuperAdmin === true ||
+  user?.role === 'admin'
+);
+
+/**
+ * Evaluates role and ownership access to a Lease for both read and PDF operations.
+ * Returns { authorized: boolean, statusCode?: number, message?: string }.
+ */
+const evaluateLeaseAccess = async (lease, req) => {
+  const requesterId = getAuthenticatedUserId(req);
+  if (!req?.user || !requesterId) {
+    return { authorized: false, statusCode: 401, message: 'Authentication required' };
+  }
+
+  if (isAdminCaller(req.user)) {
+    return { authorized: true };
+  }
+
+  const requesterIdStr = requesterId.toString();
+
+  if (req.user.role === 'manager') {
+    if (!lease) {
+      return { authorized: false, statusCode: 403, message: 'Forbidden: Access denied to this lease' };
+    }
+    const property = (
+      lease.property &&
+      typeof lease.property === 'object' &&
+      ('manager' in lease.property || 'owner' in lease.property)
+    )
+      ? lease.property
+      : await Property.findById(lease.property?._id || lease.property);
+
+    if (!property) {
+      return {
+        authorized: false,
+        statusCode: 404,
+        message: 'Property associated with this lease not found',
+      };
+    }
+
+    const propertyManagerId = (property.manager?._id || property.manager)?.toString();
+    const propertyOwnerId = (property.owner?._id || property.owner)?.toString();
+    const isAssignedManager = Boolean(propertyManagerId && propertyManagerId === requesterIdStr);
+    const isPropertyOwner = Boolean(propertyOwnerId && propertyOwnerId === requesterIdStr);
+
+    if (!isAssignedManager && !isPropertyOwner) {
+      return { authorized: false, statusCode: 403, message: 'Forbidden: Access denied to this lease' };
+    }
+    return { authorized: true };
+  }
+
+  if (isTenantRole(req.user)) {
+    if (!lease) {
+      return { authorized: false, statusCode: 403, message: 'Forbidden: Access denied to this lease' };
+    }
+
+    const user = await User.findById(requesterIdStr).select('_id email');
+    if (!user) {
+      return { authorized: false, statusCode: 404, message: 'User not found' };
+    }
+
+    const normalizedEmail = user.email ? String(user.email).trim().toLowerCase() : '';
+    if (!normalizedEmail) {
+      return { authorized: false, statusCode: 403, message: 'Forbidden: Access denied to this lease' };
+    }
+
+    const tenants = await Tenant.find({ email: normalizedEmail });
+    const tenantIds = tenants.map((t) => t._id.toString());
+    const leaseTenantId = lease.tenant?._id
+      ? lease.tenant._id.toString()
+      : lease.tenant?.toString();
+
+    if (!leaseTenantId || !tenantIds.includes(leaseTenantId)) {
+      return { authorized: false, statusCode: 403, message: 'Forbidden: Access denied to this lease' };
+    }
+    return { authorized: true };
+  }
+
+  return { authorized: false, statusCode: 403, message: 'Forbidden: Access denied to this lease' };
+};
 
 export const getLeaseById = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const userId = getAuthenticatedUserId(req);
+  if (!req?.user || !userId) {
+    throw new AppError('Authentication required', 401);
+  }
+
+  const isAdmin = isAdminCaller(req.user);
+  if (!isAdmin && req.user.role !== 'manager' && !isTenantRole(req.user)) {
+    throw new AppError('Forbidden: Access denied to this lease', 403);
+  }
+
   let lease = null;
 
   if (mongoose.Types.ObjectId.isValid(id)) {
@@ -512,26 +613,18 @@ export const getLeaseById = asyncHandler(async (req, res) => {
       .populate('renewedFrom', 'leaseNumber startDate endDate rentAmount status');
   }
 
-  if (!lease) {
-    throw new AppError('Lease not found', 404);
-  }
-
-  // Manager authorization: verify manager owns property
-  if (req.user?.role === 'manager') {
-    const propIds = await getManagerPropertyIds(userId);
-    const leasePropId = lease.property?._id ? lease.property._id.toString() : lease.property?.toString();
-    if (!propIds.map(String).includes(leasePropId)) {
+  if (isAdmin) {
+    if (!lease) {
+      throw new AppError('Lease not found', 404);
+    }
+  } else {
+    if (!lease) {
       throw new AppError('Forbidden: Access denied to this lease', 403);
     }
-  }
-
-  // Tenant authorization: verify strict tenant ownership
-  if (isTenantRole(req.user)) {
-    const { tenant } = await getAuthenticatedTenant(req);
-    const leaseTenantId = lease.tenant?._id ? String(lease.tenant._id) : (lease.tenant ? String(lease.tenant) : '');
-
-    if (!tenant || leaseTenantId !== String(tenant._id)) {
-      throw new AppError('Access denied. You do not own this lease.', 403);
+    const access = await evaluateLeaseAccess(lease, req);
+    if (!access.authorized) {
+      // Uniform 403 response prevents lease ID / leaseNumber enumeration
+      throw new AppError('Forbidden: Access denied to this lease', 403);
     }
   }
 
@@ -877,7 +970,7 @@ export const signLease = asyncHandler(async (req, res) => {
   }
 
   // Verify user is the tenant associated with the lease
-  const user = await User.findById(req.user.userId).select('email kycDocuments firstName lastName phone');
+  const user = await User.findById(req.user.userId).select('email kycDocuments kycFileIds firstName lastName phone');
   if (!user) {
     throw new AppError('User not found', 404);
   }
@@ -914,7 +1007,9 @@ export const signLease = asyncHandler(async (req, res) => {
   }
 
   // ── Guard 3: At least one KYC document must be uploaded ──
-  if (!user.kycDocuments || user.kycDocuments.length === 0) {
+  const hasKycDocs = (Array.isArray(user.kycDocuments) && user.kycDocuments.filter(Boolean).length > 0) ||
+    (Array.isArray(user.kycFileIds) && user.kycFileIds.filter(Boolean).length > 0);
+  if (!hasKycDocs) {
     throw new AppError(
       'Please upload at least one identity document (KYC) before signing the lease.',
       400
@@ -989,9 +1084,10 @@ export const signLease = asyncHandler(async (req, res) => {
 
   await lease.save();
 
-  // If lease became active, dispatch LEASE_ACTIVATED lifecycle event (non-blocking for response)
-  if (lease.status === 'active') {
-    leaseLifecycleService.dispatch('LEASE_ACTIVATED', {
+  // Only generate final PDF once both tenant and manager signatures are complete
+  if (hasRequiredLeaseSignatures(lease)) {
+    const lifecycleEvent = lease.status === 'active' ? 'LEASE_ACTIVATED' : 'LEASE_SIGNED';
+    leaseLifecycleService.dispatch(lifecycleEvent, {
       leaseId: lease._id,
       user: req.user,
     }).catch(err => logger.error(`[signLease] Lifecycle dispatch error: ${err.message}`));
@@ -1008,12 +1104,41 @@ export const signLease = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * Enforces role- and relationship-based access control for lease PDF generation.
+ * Preserves existing admin/super_admin, manager (assigned/owner), and tenant ownership rules.
+ */
+const authorizeLeasePdfAccess = async (lease, req) => {
+  const access = await evaluateLeaseAccess(lease, req);
+  if (!access.authorized) {
+    throw new AppError(access.message, access.statusCode);
+  }
+};
+
 export const generateLeasePDF = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { forceRegenerate = true } = req.body;
+  const { forceRegenerate = true } = req.body || {};
+
+  const requesterId = getAuthenticatedUserId(req);
+  if (!req?.user || !requesterId) {
+    throw new AppError('Authentication required to generate lease PDF', 401);
+  }
+
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new AppError('Invalid lease ID format', 400);
+  }
 
   const lease = await Lease.findById(id);
   if (!lease) throw new AppError('Lease not found', 404);
+
+  await authorizeLeasePdfAccess(lease, req);
+
+  if (!hasRequiredLeaseSignatures(lease)) {
+    throw new AppError(
+      'Both tenant signature and manager counter-signature are required before generating a lease PDF.',
+      400
+    );
+  }
 
   const pdfResult = await leaseLifecycleService.dispatch('LEASE_REGENERATION_REQUESTED', {
     leaseId: lease._id,
@@ -1028,7 +1153,7 @@ export const generateLeasePDF = asyncHandler(async (req, res) => {
     message: 'Lease PDF generated successfully',
     data: {
       pdf: pdfResult,
-      lease: resolveLeaseUrls(updatedLease, req),
+      lease: resolveLeaseUrls(updatedLease || lease, req),
     },
   });
 });
@@ -1040,7 +1165,7 @@ export const getLeaseChecklist = asyncHandler(async (req, res) => {
   const lease = await Lease.findById(id).populate('property');
   if (!lease) throw new AppError('Lease not found', 404);
 
-  const user = await User.findById(req.user.userId).select('firstName lastName phone kycDocuments email');
+  const user = await User.findById(req.user.userId).select('firstName lastName phone kycDocuments kycFileIds email');
   if (!user) throw new AppError('User not found', 404);
 
   const tenants = await Tenant.find({ email: user.email });
@@ -1052,8 +1177,20 @@ export const getLeaseChecklist = asyncHandler(async (req, res) => {
   // Item 1: Profile completeness
   const profileComplete = !!(user.firstName && user.lastName && user.phone);
 
-  // Item 2: KYC/Identity document uploaded
-  const kycComplete = !!(user.kycDocuments && user.kycDocuments.length > 0);
+  // Item 2: KYC/Identity document uploaded (count across both legacy kycDocuments and kycFileIds without duplicates)
+  const kycLegacy = Array.isArray(user.kycDocuments) ? user.kycDocuments.filter(Boolean) : [];
+  const kycIds = Array.isArray(user.kycFileIds) ? user.kycFileIds.filter(Boolean) : [];
+  const kycDocSet = new Set([
+    ...kycLegacy.map((d) => {
+      if (typeof d === 'string' && d.includes('/api/files/download/')) {
+        return `/api/files/download/${d.split('/api/files/download/')[1].split('?')[0].trim()}`;
+      }
+      return d;
+    }),
+    ...kycIds.map((fid) => `/api/files/download/${fid}`),
+  ]);
+  const kycDocCount = kycDocSet.size;
+  const kycComplete = kycDocCount > 0;
 
   // Item 3: Security deposit paid
   const relatedBooking = await Booking.findOne({
@@ -1084,7 +1221,7 @@ export const getLeaseChecklist = asyncHandler(async (req, res) => {
       meta: {
         depositAmount,
         bookingId: relatedBooking?._id || null,
-        kycDocCount: user.kycDocuments?.length || 0,
+        kycDocCount,
         signedAt: lease.signedAt || null,
       },
     },
@@ -1098,10 +1235,27 @@ export const managerSignLease = asyncHandler(async (req, res) => {
   const lease = await Lease.findById(id);
   if (!lease) throw new AppError('Lease not found', 404);
 
-  // Authorization check: Manager must manage this property (or be Admin)
+  // Authoritative Property-Manager Validation Guard (VULN-4E-11)
   const property = await Property.findById(lease.property);
-  if (req.user.role === 'manager' && property && property.manager && property.manager.toString() !== req.user.userId) {
-    throw new AppError('You are not authorized to counter-sign leases for this property', 403);
+  if (!property) {
+    throw new AppError('Property associated with this lease not found', 404);
+  }
+
+  const requesterId = (req.user?.userId || req.user?._id || req.user?.id || '').toString();
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+
+  if (!isAdmin) {
+    if (req.user?.role === 'manager') {
+      const isAssignedManager = Boolean(property.manager && property.manager.toString() === requesterId);
+      const isPropertyOwner = Boolean(property.owner && property.owner.toString() === requesterId);
+
+      if (!isAssignedManager && !isPropertyOwner) {
+        throw new AppError('You are not authorized to counter-sign leases for this property', 403);
+      }
+    } else {
+      throw new AppError('You are not authorized to counter-sign leases for this property', 403);
+    }
   }
 
   // Manager counter-signature requires tenant signature first
@@ -1115,7 +1269,7 @@ export const managerSignLease = asyncHandler(async (req, res) => {
   lease.managerSignatureType = signatureType || 'draw';
   lease.managerSignedBy = managerName;
   lease.managerSignedAt = now;
-  lease.managerSignatureIp = req.ip || req.headers['x-forwarded-for'] || '127.0.0.1';
+  lease.managerSignatureIp = req.ip || req.headers?.['x-forwarded-for'] || '127.0.0.1';
 
   // Both tenant and manager have signed: activate lease if not future
   const isFuture = new Date(lease.startDate) > now;
@@ -1176,8 +1330,9 @@ export const managerSignLease = asyncHandler(async (req, res) => {
 
   await lease.save();
 
-  if (lease.status === 'active') {
-    leaseLifecycleService.dispatch('LEASE_ACTIVATED', {
+  if (hasRequiredLeaseSignatures(lease)) {
+    const lifecycleEvent = lease.status === 'active' ? 'LEASE_ACTIVATED' : 'LEASE_SIGNED';
+    leaseLifecycleService.dispatch(lifecycleEvent, {
       leaseId: lease._id,
       user: req.user,
     }).catch(err => logger.error(`[managerSignLease] Lifecycle dispatch error: ${err.message}`));

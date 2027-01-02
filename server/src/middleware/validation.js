@@ -15,6 +15,8 @@ export const validationMiddleware = (req, res, next) => {
   next();
 };
 
+const trimLowerEmail = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : value);
+
 export const validateUserRegistration = [
   body('firstName')
     .trim()
@@ -27,7 +29,7 @@ export const validateUserRegistration = [
   body('email')
     .trim()
     .isEmail().withMessage('Invalid email address')
-    .normalizeEmail(),
+    .customSanitizer(trimLowerEmail),
   body('password')
     .notEmpty().withMessage('Password is required')
     .isLength({ min: 8 }).withMessage('Password must be at least 8 characters')
@@ -43,7 +45,7 @@ export const validateUserLogin = [
   body('email')
     .trim()
     .isEmail().withMessage('Invalid email address')
-    .normalizeEmail(),
+    .customSanitizer(trimLowerEmail),
   body('password')
     .notEmpty().withMessage('Password is required'),
 ];
@@ -52,7 +54,7 @@ export const validateForgotPassword = [
   body('email')
     .trim()
     .isEmail().withMessage('Invalid email address')
-    .normalizeEmail(),
+    .customSanitizer(trimLowerEmail),
 ];
 
 export const validateResetPassword = [
@@ -91,6 +93,29 @@ export const validatePropertyCreation = [
     .trim()
     .toLowerCase()
     .isIn(['apartment', 'house', 'commercial', 'land', 'room', 'villa', 'studio', 'hostel', 'pg', 'shop']).withMessage('Invalid property type'),
+  body('location.lat')
+    .optional({ nullable: true })
+    .isFloat({ min: -90, max: 90 }).withMessage('Latitude must be a valid number between -90 and 90'),
+  body('location.lng')
+    .optional({ nullable: true })
+    .isFloat({ min: -180, max: 180 }).withMessage('Longitude must be a valid number between -180 and 180'),
+  body('publishStatus')
+    .optional()
+    .custom((value, { req }) => {
+      if (value === 'published') {
+        const lat = req.body?.location?.lat;
+        const lng = req.body?.location?.lng;
+        if (lat === undefined || lat === null || lng === undefined || lng === null) {
+          throw new Error('Valid geographic coordinates (latitude and longitude) are required to publish a property');
+        }
+        const nLat = Number(lat);
+        const nLng = Number(lng);
+        if (isNaN(nLat) || isNaN(nLng) || nLat < -90 || nLat > 90 || nLng < -180 || nLng > 180) {
+          throw new Error('Valid latitude (-90 to 90) and longitude (-180 to 180) are required to publish a property');
+        }
+      }
+      return true;
+    }),
 ];
 
 export const validatePaginationQuery = [

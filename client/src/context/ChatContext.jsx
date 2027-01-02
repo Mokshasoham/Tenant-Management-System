@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { io } from 'socket.io-client';
 import useAuthStore from './authStore';
 import { messageService } from '../services/api';
+import { resolveSocketUrl } from '../utils/envConfig.js';
 
 const ChatContext = createContext();
 
@@ -11,6 +12,8 @@ export const ChatProvider = ({ children }) => {
     const [socket, setSocket] = useState(null);
     const [conversations, setConversations] = useState([]);
     const [messages, setMessages] = useState([]);
+    const [hasMoreMessages, setHasMoreMessages] = useState(false);
+    const [oldestCursor, setOldestCursor] = useState(null);
     const [activeChat, setActiveChat] = useState(null);
     const [typingUsers, setTypingUsers] = useState({}); // userId -> boolean
     const [onlineUsers, setOnlineUsers] = useState({}); // userId -> boolean
@@ -37,8 +40,7 @@ export const ChatProvider = ({ children }) => {
     // Initialize Socket
     useEffect(() => {
         if (token) {
-            const apiBase = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api';
-            const socketUrl = apiBase.endsWith('/api') ? apiBase.slice(0, -4) : apiBase;
+            const socketUrl = resolveSocketUrl();
             const newSocket = io(socketUrl, {
                 auth: { token }
             });
@@ -122,9 +124,13 @@ export const ChatProvider = ({ children }) => {
         try {
             const res = await messageService.getMessages(otherUserId);
             setMessages(res.data || []);
+            setHasMoreMessages(Boolean(res.pagination?.hasMore));
+            setOldestCursor(res.pagination?.nextCursor || null);
         } catch (err) {
             console.error('Failed to fetch messages', err);
             setMessages([]);
+            setHasMoreMessages(false);
+            setOldestCursor(null);
             if (err?.response?.status === 403) {
                 setActiveChat(null);
             }
@@ -132,6 +138,23 @@ export const ChatProvider = ({ children }) => {
             setIsLoading(false);
         }
     }, []);
+
+    const loadOlderMessages = useCallback(async (otherUserId) => {
+        if (!oldestCursor || !hasMoreMessages) return;
+        try {
+            const res = await messageService.getMessages(otherUserId, { before: oldestCursor });
+            const older = res.data || [];
+            if (older.length > 0) {
+                setMessages((prev) => [...older, ...prev]);
+                setHasMoreMessages(Boolean(res.pagination?.hasMore));
+                setOldestCursor(res.pagination?.nextCursor || null);
+            } else {
+                setHasMoreMessages(false);
+            }
+        } catch (err) {
+            console.error('Failed to load older messages', err);
+        }
+    }, [oldestCursor, hasMoreMessages]);
 
     const fetchAvailableUsers = useCallback(async () => {
         setIsLoading(true);
@@ -192,6 +215,8 @@ export const ChatProvider = ({ children }) => {
             socket,
             conversations,
             messages,
+            hasMoreMessages,
+            loadOlderMessages,
             activeChat,
             setActiveChat,
             typingUsers,

@@ -48,4 +48,13 @@ reviewSchema.index({ property: 1 });
 reviewSchema.index({ author: 1 });
 reviewSchema.index({ rating: 1 });
 
+// Phase 4C.6: Covered compound index for syncPropertyRating review rating aggregation ($match: property -> $avg: rating, $sum: 1)
+reviewSchema.index({ property: 1, rating: 1 });
+
+// Phase 4C.6: Non-unique compound index for duplicate review submission checks (strictly non-unique per Phase 4C.6 contract)
+reviewSchema.index({ property: 1, author: 1 });
+
+// Phase 4C.6: Compound index for property review listing sorted by recency
+reviewSchema.index({ property: 1, createdAt: -1 });
+
 export default mongoose.model('Review', reviewSchema);

@@ -57,12 +57,65 @@ const generateBillNumber = async (type) => {
 };
 
 import { getAuthenticatedUserId, getManagerPropertyIds } from '../utils/managerHelper.js';
+import { getAuthenticatedTenant, isTenantRole } from '../utils/tenantHelper.js';
+import { normalizePagination } from '../utils/paginationHelper.js';
+
+const validateBillAccess = async (req, bill) => {
+  const reqUser = req.user;
+  const isSuperAdmin = reqUser?.isSuperAdmin === true || reqUser?.role === 'super_admin';
+  const isAdmin = isSuperAdmin || reqUser?.role === 'admin';
+
+  if (isAdmin) {
+    return true;
+  }
+
+  const userId = getAuthenticatedUserId(req);
+
+  if (reqUser?.role === 'manager') {
+    const propIds = await getManagerPropertyIds(userId);
+    const billPropId = bill.property?._id ? bill.property._id.toString() : bill.property?.toString();
+    if (!billPropId || !propIds.map(String).includes(billPropId)) {
+      throw new AppError('Forbidden: Access denied to this bill record', 403);
+    }
+    return true;
+  }
+
+  if (isTenantRole(reqUser)) {
+    const billTenantId = bill.tenant?._id ? bill.tenant._id.toString() : (bill.tenant ? bill.tenant.toString() : '');
+    
+    // Check via getAuthenticatedTenant
+    try {
+      const { tenant } = await getAuthenticatedTenant(req);
+      if (tenant && billTenantId === String(tenant._id)) {
+        return true;
+      }
+    } catch (_) {}
+
+    // Fallback email check
+    const user = await User.findById(userId).select('email');
+    if (user?.email) {
+      const tenants = await Tenant.find({ email: user.email });
+      const tenantIds = tenants.map(t => t._id.toString());
+      if (tenantIds.includes(billTenantId)) {
+        return true;
+      }
+    }
+
+    throw new AppError('Forbidden: Access denied to this bill record', 403);
+  }
+
+  if (reqUser?.role === 'technician') {
+    throw new AppError('Forbidden: Technicians are not authorized to access billing records', 403);
+  }
+
+  throw new AppError('Forbidden: Access denied to this bill record', 403);
+};
 
 // GET /api/bills (Paginated & Filtered, Manager/Admin only)
 export const getAllBills = asyncHandler(async (req, res) => {
-  const { page = 1, limit = 10, status, type, leaseId, tenantId, propertyId } = req.query;
+  const { status, type, leaseId, tenantId, propertyId } = req.query;
+  const { page, limit, skip } = normalizePagination(req.query, { defaultLimit: 10, maxLimit: 100 });
   const userId = getAuthenticatedUserId(req);
-  const skip = (page - 1) * limit;
 
   const filter = {};
   if (status) filter.status = status;
@@ -77,12 +130,7 @@ export const getAllBills = asyncHandler(async (req, res) => {
       return res.status(200).json({
         success: true,
         data: [],
-        pagination: {
-          page: parseInt(page),
-          limit: parseInt(limit),
-          total: 0,
-          pages: 0
-        }
+        pagination: { page, limit, total: 0, pages: 0 }
       });
     }
     if (filter.property) {
@@ -90,12 +138,7 @@ export const getAllBills = asyncHandler(async (req, res) => {
         return res.status(200).json({
           success: true,
           data: [],
-          pagination: {
-            page: parseInt(page),
-            limit: parseInt(limit),
-            total: 0,
-            pages: 0
-          }
+          pagination: { page, limit, total: 0, pages: 0 }
         });
       }
     } else {
@@ -106,7 +149,7 @@ export const getAllBills = asyncHandler(async (req, res) => {
   const bills = await Bill.find(filter)
     .sort({ createdAt: -1 })
     .skip(skip)
-    .limit(parseInt(limit))
+    .limit(limit)
     .populate('lease', 'leaseNumber')
     .populate('tenant', 'firstName lastName email tenantCode')
     .populate('property', 'name address');
@@ -118,12 +161,7 @@ export const getAllBills = asyncHandler(async (req, res) => {
   res.status(200).json({
     success: true,
     data: resolvedBills,
-    pagination: {
-      page: parseInt(page),
-      limit: parseInt(limit),
-      total,
-      pages: Math.ceil(total / limit)
-    }
+    pagination: { page, limit, total, pages: Math.ceil(total / limit) }
   });
 });
 
@@ -250,16 +288,8 @@ export const getBillById = asyncHandler(async (req, res) => {
     throw new AppError('Bill not found', 404);
   }
 
-  // Tenant-specific ownership validation
-  if (req.user.role === 'tenant') {
-    const user = await User.findById(req.user.userId).select('email');
-    const tenants = await Tenant.find({ email: user.email });
-    const tenantIds = tenants.map(t => t._id.toString());
-    const billTenantId = bill.tenant?._id ? bill.tenant._id.toString() : bill.tenant.toString();
-    if (!tenantIds.includes(billTenantId)) {
-      throw new AppError('Forbidden: Access denied to this bill record', 403);
-    }
-  }
+  // Strict role-based ownership validation
+  await validateBillAccess(req, bill);
 
   res.status(200).json({ success: true, data: bill });
 });
@@ -278,6 +308,16 @@ export const createBill = asyncHandler(async (req, res) => {
 
   const lease = await Lease.findById(leaseId).populate('tenant property');
   if (!lease) throw new AppError('Lease not found', 404);
+
+  // Manager isolation: manager can only create bills on properties they manage
+  if (req.user?.role === 'manager') {
+    const userId = getAuthenticatedUserId(req);
+    const propIds = await getManagerPropertyIds(userId);
+    const leasePropId = lease.property?._id ? lease.property._id.toString() : lease.property?.toString();
+    if (!leasePropId || !propIds.map(String).includes(leasePropId)) {
+      throw new AppError('Forbidden: You can only create bills for properties you manage', 403);
+    }
+  }
 
   const billNumber = await generateBillNumber(type);
 
@@ -379,6 +419,16 @@ export const recordBillPayment = asyncHandler(async (req, res) => {
   const bill = await Bill.findById(id);
   if (!bill) throw new AppError('Bill not found', 404);
 
+  // Manager isolation: manager can only record payments for bills on properties they manage
+  if (req.user?.role === 'manager') {
+    const userId = getAuthenticatedUserId(req);
+    const propIds = await getManagerPropertyIds(userId);
+    const billPropId = bill.property?._id ? bill.property._id.toString() : bill.property?.toString();
+    if (!billPropId || !propIds.map(String).includes(billPropId)) {
+      throw new AppError('Forbidden: You can only record payments for bills on properties you manage', 403);
+    }
+  }
+
   if (bill.status === 'paid') {
     throw new AppError('Bill is already paid in full', 400);
   }
@@ -426,6 +476,16 @@ export const voidBill = asyncHandler(async (req, res) => {
   const bill = await Bill.findById(id);
   if (!bill) throw new AppError('Bill not found', 404);
 
+  // Manager isolation: manager can only void bills for properties they manage
+  if (req.user?.role === 'manager') {
+    const userId = getAuthenticatedUserId(req);
+    const propIds = await getManagerPropertyIds(userId);
+    const billPropId = bill.property?._id ? bill.property._id.toString() : bill.property?.toString();
+    if (!billPropId || !propIds.map(String).includes(billPropId)) {
+      throw new AppError('Forbidden: You can only void bills for properties you manage', 403);
+    }
+  }
+
   if (['paid', 'cancelled', 'voided'].includes(bill.status)) {
     throw new AppError(`Cannot void a bill with status: ${bill.status}`, 400);
   }
@@ -459,16 +519,8 @@ export const getBillDownload = asyncHandler(async (req, res) => {
   const bill = await Bill.findById(id);
   if (!bill) throw new AppError('Bill not found', 404);
 
-  // Authenticate ownership
-  if (req.user.role === 'tenant') {
-    const user = await User.findById(req.user.userId).select('email');
-    const tenants = await Tenant.find({ email: user.email });
-    const tenantIds = tenants.map(t => t._id.toString());
-    const billTenantId = bill.tenant?._id ? bill.tenant._id.toString() : bill.tenant.toString();
-    if (!tenantIds.includes(billTenantId)) {
-      throw new AppError('Forbidden: Access denied', 403);
-    }
-  }
+  // Strict role-based ownership validation
+  await validateBillAccess(req, bill);
 
   if (!bill.fileId) {
     throw new AppError('Invoice file metadata not generated yet', 404);

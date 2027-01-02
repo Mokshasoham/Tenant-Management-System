@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { subscriptionService } from '../../../services/api';
 import { useTheme } from '../../../context/ThemeContext';
+import { useLanguage } from '../../../context/LanguageContext';
 import { cn } from '../../../utils/cn';
 
 // Authoritative fallback plans for Manager Portal
@@ -83,6 +84,7 @@ const FALLBACK_MANAGER_PLANS = [
 ];
 
 export default function ManagerSubscriptionPage() {
+  const { t } = useLanguage();
   const { theme } = useTheme();
   const isDark = theme === 'dark';
   const navigate = useNavigate();
@@ -95,6 +97,48 @@ export default function ManagerSubscriptionPage() {
   const [upgradingPlanId, setUpgradingPlanId] = useState(null);
   const [errorMessage, setErrorMessage] = useState(null);
   const [successToast, setSuccessToast] = useState(null);
+
+  const getLocalizedPlanName = (pId, fallback = '') => {
+    const id = (pId || '').toLowerCase();
+    if (id === 'starter') return t('subscription.managerStarter', 'Manager Starter');
+    if (id === 'plus') return t('subscription.managerPlus', 'Manager Plus');
+    if (id === 'pro') return t('subscription.managerPro', 'Manager Pro');
+    return fallback;
+  };
+
+  const getLocalizedPlanDesc = (pId, fallback = '') => {
+    const id = (pId || '').toLowerCase();
+    if (id === 'starter') return t('subscription.managerStarterDesc', 'For independent landlords & single property complexes');
+    if (id === 'plus') return t('subscription.managerPlusDesc', 'For growing property managers & mid-scale portfolios');
+    if (id === 'pro') return t('subscription.managerProDesc', 'For enterprise real estate & multi-property firms');
+    return fallback;
+  };
+
+  const getLocalizedManagerFeature = (feat) => {
+    if (!feat) return '';
+    const map = {
+      'Manage up to 3 properties': t('subscription.featManage3Props', 'Manage up to 3 properties'),
+      'Full tenant management directory': t('subscription.featFullTenantDir', 'Full tenant management directory'),
+      'Digital lease agreement workflows': t('subscription.featDigitalLeases', 'Digital lease agreement workflows'),
+      'Maintenance dispatch & ticket tracking': t('subscription.featMaintenanceDispatch', 'Maintenance dispatch & ticket tracking'),
+      'Automated rent collection & invoices': t('subscription.featAutoRentInvoices', 'Automated rent collection & invoices'),
+      'Standard operational reports': t('subscription.featStandardReports', 'Standard operational reports'),
+      'Everything in Manager Starter': t('subscription.featEverythingStarter', 'Everything in Manager Starter'),
+      'Manage up to 5 properties': t('subscription.featManage5Props', 'Manage up to 5 properties'),
+      'Advanced financial & occupancy analytics': t('subscription.featAdvancedAnalytics', 'Advanced financial & occupancy analytics'),
+      'Enhanced tenant verification tools': t('subscription.featEnhancedVerification', 'Enhanced tenant verification tools'),
+      'Priority technician dispatch coordination': t('subscription.featPriorityDispatch', 'Priority technician dispatch coordination'),
+      'Detailed PDF & CSV audit exports': t('subscription.featAuditExports', 'Detailed PDF & CSV audit exports'),
+      'Everything in Manager Plus': t('subscription.featEverythingPlus', 'Everything in Manager Plus'),
+      'Unlimited property portfolio (6+)': t('subscription.featUnlimitedProps', 'Unlimited property portfolio (6+)'),
+      'Enterprise analytics & revenue forecasting': t('subscription.featEnterpriseAnalytics', 'Enterprise analytics & revenue forecasting'),
+      'Multi-manager & staff delegation tools': t('subscription.featMultiManager', 'Multi-manager & staff delegation tools'),
+      'Dedicated account management': t('subscription.featDedicatedAccount', 'Dedicated account management'),
+      'Custom workflow automations & API access': t('subscription.featCustomAutomations', 'Custom workflow automations & API access'),
+    };
+    return map[feat] || feat;
+  };
+
 
   const fetchSubscriptionData = useCallback(async (isRetry = false) => {
     if (isRetry) setRetrying(true);
@@ -174,8 +218,13 @@ export default function ManagerSubscriptionPage() {
         throw new Error('Could not initiate upgrade order.');
       }
 
+      const gatewayKey = orderData.keyId || import.meta.env.VITE_RAZORPAY_KEY_ID;
+      if (!gatewayKey) {
+        throw new Error('Payment gateway configuration is missing on server.');
+      }
+
       const options = {
-        key: orderData.keyId || 'rzp_test_SUn7uPXz1VaEa1',
+        key: gatewayKey,
         amount: orderData.amount,
         currency: orderData.currency || 'INR',
         name: 'Tenant Management System',
@@ -191,7 +240,7 @@ export default function ManagerSubscriptionPage() {
               razorpaySignature: response.razorpay_signature,
             });
 
-            setSuccessToast(`🎉 Successfully upgraded to ${plan.planName}!`);
+            setSuccessToast(`🎉 Successfully upgraded to ${getLocalizedPlanName(plan.planId, plan.planName)}!`);
             setTimeout(() => setSuccessToast(null), 5000);
             fetchSubscriptionData();
           } catch (vErr) {
@@ -293,7 +342,7 @@ export default function ManagerSubscriptionPage() {
             )}
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>BACK</span>
+            <span>{t('common.back', 'BACK')}</span>
           </button>
         </div>
 
@@ -320,19 +369,19 @@ export default function ManagerSubscriptionPage() {
                 isDark ? "bg-indigo-500/15 border-indigo-500/30 text-indigo-400" : "bg-indigo-100 border-indigo-300 text-indigo-800"
               )}>
                 <Briefcase className="w-3 h-3 text-indigo-500" />
-                <span>✦ PROPERTY OPERATIONS</span>
+                <span>{t('subscription.propertyOperationsTag', '✦ PROPERTY OPERATIONS')}</span>
               </div>
               <h1 className={cn(
                 "text-2xl sm:text-4xl font-black tracking-tight",
                 isDark ? "text-white" : "text-slate-900"
               )}>
-                Scale Your Property Operations
+                {t('subscription.managerUpgradeTitle', 'Scale Your Property Operations')}
               </h1>
               <p className={cn(
                 "text-xs sm:text-sm max-w-xl font-medium leading-relaxed",
                 isDark ? "text-slate-300" : "text-slate-600"
               )}>
-                Expand your property portfolio capacity, unlock enterprise revenue analytics, and coordinate multi-tenant maintenance at scale.
+                {t('subscription.managerUpgradeSubtitle', 'Expand your property portfolio capacity, unlock enterprise revenue analytics, and coordinate multi-tenant maintenance at scale.')}
               </p>
             </div>
 
@@ -352,26 +401,26 @@ export default function ManagerSubscriptionPage() {
                   "text-[10px] font-bold uppercase tracking-wider block",
                   isDark ? "text-slate-400" : "text-slate-500"
                 )}>
-                  CURRENT PLAN
+                  {t('subscription.currentPlan', 'CURRENT PLAN')}
                 </span>
                 <span className={cn(
                   "text-base font-black tracking-tight block",
                   isDark ? "text-white" : "text-slate-900"
                 )}>
-                  {currentPlanName}
+                  {getLocalizedPlanName(currentPlanId, currentPlanName)}
                 </span>
                 <div className="flex items-center gap-2 pt-0.5">
                   <span className={cn(
                     "text-[11px] font-bold",
                     isDark ? "text-slate-400" : "text-slate-600"
                   )}>
-                    {usage.isUnlimited ? 'Unlimited properties' : `${maxLimit} property capacity`}
+                    {usage.isUnlimited ? t('subscription.unlimitedProps', 'Unlimited properties') : t('subscription.propsCapacityCount', '{{count}} property capacity', { count: maxLimit })}
                   </span>
                   <span className={cn(
                     "inline-flex items-center px-2 py-0.2 rounded-full text-[9px] font-black tracking-wide border",
                     isDark ? "bg-indigo-500/20 text-indigo-300 border-indigo-500/30" : "bg-indigo-100 text-indigo-800 border-indigo-300"
                   )}>
-                    ACTIVE
+                    {t('subscription.active', 'ACTIVE')}
                   </span>
                 </div>
               </div>
@@ -379,7 +428,7 @@ export default function ManagerSubscriptionPage() {
           </div>
         </div>
 
-        {/* ── 2. PROPERTY PORTFOLIO CAPACITY CARD ── */}
+        {/* ── 2. {t('subscription.propertyCapacity', '{t('subscription.propertyCapacity', 'PROPERTY PORTFOLIO CAPACITY')}')} CARD ── */}
         <div className={cn(
           "p-6 rounded-[24px] border space-y-4 shadow-lg relative overflow-hidden transition-all duration-300",
           isDark ? "bg-[#050C1F]/90 border-slate-800/90" : "bg-white border-slate-200 shadow-slate-100"
@@ -401,13 +450,13 @@ export default function ManagerSubscriptionPage() {
                     "text-xs font-black uppercase tracking-wider",
                     isDark ? "text-slate-200" : "text-slate-800"
                   )}>
-                    PROPERTY PORTFOLIO CAPACITY
+                    {t('subscription.propertyCapacity', 'PROPERTY PORTFOLIO CAPACITY')}
                   </span>
                   <span className={cn(
                     "text-xs font-mono font-bold",
                     isDark ? "text-slate-400" : "text-slate-500"
                   )}>
-                    ({currentCount} / {usage.isUnlimited ? '∞ Unlimited' : `${maxLimit} properties used`})
+                    ({currentCount} / {usage.isUnlimited ? t('subscription.unlimited', '∞ Unlimited') : t('subscription.propsUsedCount', '{{count}} properties used', { count: maxLimit })})
                   </span>
                 </div>
 
@@ -417,7 +466,7 @@ export default function ManagerSubscriptionPage() {
                     isDark ? "text-amber-400 bg-amber-500/10 border-amber-500/30" : "text-amber-800 bg-amber-100 border-amber-300"
                   )}>
                     <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
-                    <span>PLAN LIMIT EXCEEDED (Downgrade safety active)</span>
+                    <span>{t('subscription.propertyLimitExceeded', 'PLAN LIMIT EXCEEDED (Downgrade safety active)')}</span>
                   </span>
                 ) : isAtLimit ? (
                   <span className={cn(
@@ -425,11 +474,11 @@ export default function ManagerSubscriptionPage() {
                     isDark ? "text-amber-400 bg-amber-500/10 border-amber-500/30" : "text-amber-800 bg-amber-100 border-amber-300"
                   )}>
                     <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
-                    <span>0 property slots remaining (Limit reached)</span>
+                    <span>{t('subscription.zeroPropertySlotsRemaining', '0 property slots remaining (Limit reached)')}</span>
                   </span>
                 ) : (
                   <span className={cn("text-xs font-bold", isDark ? "text-indigo-400" : "text-indigo-600")}>
-                    {remainingSlots} property slot{remainingSlots === 1 ? '' : 's'} remaining
+                    {t('subscription.propertySlotsRemaining', '{{count}} property slots remaining', { count: remainingSlots })}
                   </span>
                 )}
               </div>
@@ -471,8 +520,8 @@ export default function ManagerSubscriptionPage() {
                     "flex items-center justify-between text-[10px] font-mono font-bold px-1",
                     isDark ? "text-slate-400" : "text-slate-500"
                   )}>
-                    <span className={isDark ? "text-indigo-400" : "text-indigo-600"}>Allowed on Starter: {maxLimit}</span>
-                    <span className="text-rose-500">Overflow: +{overflowCount} properties</span>
+                    <span className={isDark ? "text-indigo-400" : "text-indigo-600"}>{t('subscription.allowedOnStarter', 'Allowed on Starter: {{count}}', { count: maxLimit })}</span>
+                    <span className="text-rose-500">{t('subscription.overflowProps', 'Overflow: +{{count}} properties', { count: overflowCount })}</span>
                   </div>
                 )}
               </div>
@@ -483,9 +532,7 @@ export default function ManagerSubscriptionPage() {
                   "p-3.5 rounded-xl border text-xs font-medium space-y-1",
                   isDark ? "bg-amber-500/10 border-amber-500/25 text-amber-200" : "bg-amber-50 border-amber-200 text-amber-900"
                 )}>
-                  <p>
-                    You currently have <strong className={isDark ? "text-white font-bold" : "text-slate-900 font-bold"}>{currentCount} properties</strong>. Your current plan allows <strong className={isDark ? "text-white font-bold" : "text-slate-900 font-bold"}>{maxLimit}</strong>. Existing records remain safe, but adding new ones is restricted.
-                  </p>
+                  <p>{t('subscription.currentPlanExceededNotice', 'You currently have {{current}} properties. Your current plan allows {{max}}. Existing records remain safe, but adding new ones is restricted.', { current: currentCount, max: maxLimit })}</p>
                 </div>
               )}
             </>
@@ -511,7 +558,7 @@ export default function ManagerSubscriptionPage() {
               )}
             >
               {retrying ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
-              <span>Retry</span>
+              <span>{t('common.retry', 'Retry')}</span>
             </button>
           </div>
         )}
@@ -524,6 +571,13 @@ export default function ManagerSubscriptionPage() {
             const isPro = plan.planId === 'pro';
             const isCurrent = isStarter ? (currentPlanId === 'starter' || !currentPlanId) : (plan.planId === currentPlanId);
             const PlanIcon = planIcons[plan.planId] || Building2;
+            const badgeText = isCurrent
+              ? t('subscription.currentPlanBadge', 'CURRENT PLAN')
+              : isPlus
+              ? t('subscription.mostPopularBadge', 'MOST POPULAR')
+              : isPro
+              ? t('subscription.growingPortfoliosBadge', 'FOR GROWING PORTFOLIOS')
+              : t('subscription.starter', 'STARTER');
 
             return (
               <motion.div
@@ -531,7 +585,7 @@ export default function ManagerSubscriptionPage() {
                 whileHover={{ y: -5 }}
                 transition={{ duration: 0.25 }}
                 className={cn(
-                  "relative rounded-[30px] border p-6 sm:p-8 flex flex-col justify-between transition-all duration-300 shadow-2xl",
+                  "relative rounded-[30px] border pt-8 pb-6 sm:pt-9 sm:pb-8 px-6 sm:px-8 flex flex-col justify-between transition-all duration-300 shadow-2xl",
                   isDark
                     ? (isPlus
                         ? "bg-gradient-to-b from-[#0F1B3E] via-[#091028] to-[#040816] border-indigo-400/60 shadow-[0_15px_40px_-10px_rgba(99,102,241,0.3)] ring-1 ring-indigo-400/40 md:-translate-y-2 text-white"
@@ -545,19 +599,21 @@ export default function ManagerSubscriptionPage() {
                         : "bg-white border-slate-200 shadow-md text-slate-900")
                 )}
               >
-                {/* Plan Badge */}
-                <div className="absolute -top-3.5 left-1/2 -translate-x-1/2">
+                {/* Floating Plan Badge Centered Over Top Border */}
+                <div className="absolute top-0 left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 w-full max-w-[90%] sm:max-w-[85%] flex justify-center pointer-events-none">
                   <span
                     className={cn(
-                      "px-4 py-1 rounded-full text-[10px] font-black uppercase tracking-wider shadow-lg border",
+                      "inline-flex items-center justify-center px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider shadow-lg border text-center leading-tight break-words max-w-full pointer-events-auto",
                       isCurrent
                         ? (isDark ? "bg-indigo-950 text-indigo-300 border-indigo-500/40" : "bg-indigo-100 text-indigo-800 border-indigo-300")
                         : isPlus
                         ? "bg-gradient-to-r from-indigo-500 to-blue-500 text-white border-indigo-300 shadow-indigo-500/30"
-                        : "bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white border-violet-300 shadow-violet-500/30"
+                        : isPro
+                        ? "bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white border-violet-300 shadow-violet-500/30"
+                        : (isDark ? "bg-slate-800 text-slate-300 border-slate-700" : "bg-slate-100 text-slate-700 border-slate-300")
                     )}
                   >
-                    {isCurrent ? 'CURRENT PLAN' : (isPlus ? 'MOST POPULAR' : 'FOR GROWING PORTFOLIOS')}
+                    {badgeText}
                   </span>
                 </div>
 
@@ -588,13 +644,13 @@ export default function ManagerSubscriptionPage() {
                         "text-xl font-black tracking-tight uppercase",
                         isDark ? "text-white" : "text-slate-900"
                       )}>
-                        {plan.planName}
+                        {getLocalizedPlanName(plan.planId, plan.planName)}
                       </h3>
                       <p className={cn(
                         "text-xs font-medium mt-1",
                         isDark ? "text-slate-400" : "text-slate-500"
                       )}>
-                        {plan.description || (isPlus ? 'For growing property managers & mid-scale portfolios' : isPro ? 'For enterprise real estate & multi-property firms' : 'For independent landlords & single property complexes')}
+                        {getLocalizedPlanDesc(plan.planId, plan.description)}
                       </p>
                     </div>
                   </div>
@@ -611,7 +667,7 @@ export default function ManagerSubscriptionPage() {
                       "text-xs font-bold uppercase tracking-wider",
                       isDark ? "text-slate-400" : "text-slate-500"
                     )}>
-                      / month
+                      {t('subscription.perMonth', '/ month')}
                     </span>
                   </div>
 
@@ -624,9 +680,9 @@ export default function ManagerSubscriptionPage() {
                       "flex items-center justify-between text-[10px] font-black uppercase tracking-wider",
                       isDark ? "text-slate-400" : "text-slate-500"
                     )}>
-                      <span>PROPERTY CAPACITY</span>
+                      <span>{t('subscription.propertyCapacityTag', 'PROPERTY CAPACITY')}</span>
                       <span className={isPlus ? (isDark ? 'text-indigo-400' : 'text-indigo-600 font-bold') : isPro ? (isDark ? 'text-violet-400' : 'text-violet-600 font-bold') : (isDark ? 'text-slate-300' : 'text-slate-700')}>
-                        {plan.maxProperties >= 999999 ? 'Unlimited (6+)' : `${plan.maxProperties} Properties`}
+                        {plan.maxProperties >= 999999 ? t('subscription.unlimitedPlus', 'Unlimited (6+)') : t('subscription.propsCount', '{{count}} Properties', { count: plan.maxProperties })}
                       </span>
                     </div>
 
@@ -636,7 +692,7 @@ export default function ManagerSubscriptionPage() {
                         "text-xs font-bold",
                         isDark ? "text-slate-200" : "text-slate-800"
                       )}>
-                        {plan.maxProperties >= 999999 ? 'Unlimited property portfolio (6+)' : `Up to ${plan.maxProperties} properties`}
+                        {plan.maxProperties >= 999999 ? t('subscription.featUnlimitedProps', 'Unlimited property portfolio (6+)') : t('subscription.upToPropsCount', 'Up to {{count}} properties', { count: plan.maxProperties })}
                       </span>
                     </div>
 
@@ -663,7 +719,7 @@ export default function ManagerSubscriptionPage() {
                       "text-[10px] font-black uppercase tracking-wider block",
                       isDark ? "text-slate-400" : "text-slate-500"
                     )}>
-                      INCLUDED FEATURES
+                      {t('subscription.includedFeatures', 'INCLUDED FEATURES')}
                     </span>
 
                     <div className="space-y-2.5">
@@ -690,7 +746,7 @@ export default function ManagerSubscriptionPage() {
                           >
                             <Check className="w-2.5 h-2.5 stroke-[3]" />
                           </div>
-                          <span className={cn("font-medium leading-tight", isDark ? "text-slate-300" : "text-slate-700")}>{feat}</span>
+                          <span className={cn("font-medium leading-tight", isDark ? "text-slate-300" : "text-slate-700")}>{getLocalizedManagerFeature(feat)}</span>
                         </div>
                       ))}
                     </div>
@@ -710,7 +766,7 @@ export default function ManagerSubscriptionPage() {
                       )}
                     >
                       <CheckCircle2 className="w-4 h-4 text-indigo-500" />
-                      <span>Current Plan</span>
+                      <span>{t('subscription.currentPlan', 'Current Plan')}</span>
                     </button>
                   ) : isStarter ? (
                     <button
@@ -723,7 +779,7 @@ export default function ManagerSubscriptionPage() {
                       )}
                     >
                       <Check className="w-4 h-4 text-slate-400" />
-                      <span>Included Base Tier</span>
+                      <span>{t('subscription.includedBaseTier', 'Included Base Tier')}</span>
                     </button>
                   ) : (
                     <button
@@ -740,11 +796,24 @@ export default function ManagerSubscriptionPage() {
                       {upgradingPlanId === plan.planId ? (
                         <>
                           <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Processing...</span>
+                          <span>{t('common.processing', 'Processing...')}</span>
                         </>
                       ) : (
                         <>
-                          <span>Upgrade to {isPlus ? 'Plus' : 'Pro'}</span>
+                          <span>
+                            {t('subscription.upgradeTo', 'Upgrade to {{plan}}', {
+                              plan: isPlus
+                                ? t('subscription.plus', 'Plus')
+                                : isPro
+                                ? t('subscription.pro', 'Pro')
+                                : (plan.planName || t('subscription.plan', 'Plan')),
+                              PLAN: isPlus
+                                ? t('subscription.plus', 'Plus')
+                                : isPro
+                                ? t('subscription.pro', 'Pro')
+                                : (plan.planName || t('subscription.plan', 'Plan')),
+                            })}
+                          </span>
                           <ArrowRight className="w-3.5 h-3.5" />
                         </>
                       )}
@@ -767,10 +836,10 @@ export default function ManagerSubscriptionPage() {
               isDark ? "text-white" : "text-slate-900"
             )}>
               <Sparkles className="w-4 h-4 text-indigo-500" />
-              <span>Why Upgrade?</span>
+              <span>{t('subscription.whyUpgrade', 'Why Upgrade?')}</span>
             </h3>
             <p className={cn("text-xs font-medium", isDark ? "text-slate-400" : "text-slate-500")}>
-              Enterprise property tools built to scale operations and revenue.
+              {t('subscription.whyUpgradeSubtitle', 'Enterprise property tools built to scale operations and revenue.')}
             </p>
           </div>
 
@@ -782,11 +851,11 @@ export default function ManagerSubscriptionPage() {
               <div className="flex items-center gap-2 text-blue-500">
                 <Building2 className="w-4 h-4" />
                 <span className={cn("text-xs font-black uppercase tracking-wider", isDark ? "text-white" : "text-slate-900")}>
-                  Portfolio Scaling
+                  {t('subscription.portfolioScaling', 'Portfolio Scaling')}
                 </span>
               </div>
               <p className={cn("text-[11px] font-medium leading-relaxed", isDark ? "text-slate-400" : "text-slate-600")}>
-                Manage more properties and units simultaneously from one unified operations control center.
+                {t('subscription.portfolioScalingDesc', 'Manage more properties and units simultaneously from one unified operations control center.')}
               </p>
             </div>
 
@@ -797,11 +866,11 @@ export default function ManagerSubscriptionPage() {
               <div className="flex items-center gap-2 text-indigo-500">
                 <TrendingUp className="w-4 h-4" />
                 <span className={cn("text-xs font-black uppercase tracking-wider", isDark ? "text-white" : "text-slate-900")}>
-                  Advanced Analytics
+                  {t('subscription.advancedAnalytics', 'Advanced Analytics')}
                 </span>
               </div>
               <p className={cn("text-[11px] font-medium leading-relaxed", isDark ? "text-slate-400" : "text-slate-600")}>
-                Financial, occupancy and revenue insights with tax-ready CSV and PDF audit exports.
+                {t('subscription.advancedAnalyticsDesc', 'Financial, occupancy and revenue insights with tax-ready CSV and PDF audit exports.')}
               </p>
             </div>
 
@@ -812,11 +881,11 @@ export default function ManagerSubscriptionPage() {
               <div className="flex items-center gap-2 text-violet-500">
                 <Users className="w-4 h-4" />
                 <span className={cn("text-xs font-black uppercase tracking-wider", isDark ? "text-white" : "text-slate-900")}>
-                  Team Management
+                  {t('subscription.teamManagement', 'Team Management')}
                 </span>
               </div>
               <p className={cn("text-[11px] font-medium leading-relaxed", isDark ? "text-slate-400" : "text-slate-600")}>
-                Coordinate managers, technicians and staff with role delegation and workflow logs.
+                {t('subscription.teamManagementDesc', 'Coordinate managers, technicians and staff with role delegation and workflow logs.')}
               </p>
             </div>
 
@@ -827,11 +896,11 @@ export default function ManagerSubscriptionPage() {
               <div className="flex items-center gap-2 text-cyan-500">
                 <Zap className="w-4 h-4" />
                 <span className={cn("text-xs font-black uppercase tracking-wider", isDark ? "text-white" : "text-slate-900")}>
-                  Automation &amp; API
+                  {t('subscription.automationApi', 'Automation & API')}
                 </span>
               </div>
               <p className={cn("text-[11px] font-medium leading-relaxed", isDark ? "text-slate-400" : "text-slate-600")}>
-                Automate operational workflows, lease renewal cycles, and custom webhook integrations.
+                {t('subscription.automationApiDesc', 'Automate operational workflows, lease renewal cycles, and custom webhook integrations.')}
               </p>
             </div>
           </div>
@@ -862,19 +931,19 @@ export default function ManagerSubscriptionPage() {
                 isDark ? "bg-indigo-500/10 border-indigo-500/25 text-indigo-400" : "bg-indigo-100 border-indigo-300 text-indigo-800"
               )}>
                 <Layers className="w-3.5 h-3.5 text-indigo-500" />
-                <span>✦ PLAN COMPARISON</span>
+                <span>{t('subscription.planComparisonBadge', '✦ PLAN COMPARISON')}</span>
               </div>
               <h2 className={cn(
                 "text-2xl sm:text-3xl font-black tracking-tight",
                 isDark ? "text-white" : "text-slate-900"
               )}>
-                Compare Manager Plan Features
+                {t('subscription.compareManagerTitle', 'Compare Manager Plan Features')}
               </h2>
               <p className={cn(
                 "text-xs sm:text-sm font-medium",
                 isDark ? "text-slate-400" : "text-slate-500"
               )}>
-                Detailed breakdown of portfolio capacity and operations across all Manager tiers.
+                {t('subscription.compareManagerSubtitle', 'Detailed breakdown of portfolio capacity and operations across all Manager tiers.')}
               </p>
             </div>
 
@@ -889,12 +958,12 @@ export default function ManagerSubscriptionPage() {
                     "text-[10px] font-black uppercase tracking-widest pb-3",
                     isDark ? "text-slate-400" : "text-slate-500"
                   )}>
-                    FEATURE BREAKDOWN
+                    {t('subscription.featureBreakdown', 'FEATURE BREAKDOWN')}
                   </div>
 
                   {/* Col 2: STARTER Header Card */}
                   <div className="flex flex-col h-full justify-end">
-                    <div className="h-6 mb-1" />
+                    <div className="min-h-[24px] mb-1" />
                     <div className={cn(
                       "w-full p-3.5 sm:p-4 rounded-2xl border text-center space-y-1 shadow-sm box-border",
                       isDark ? "bg-slate-900/60 border-slate-800/80" : "bg-slate-100 border-slate-200"
@@ -903,25 +972,25 @@ export default function ManagerSubscriptionPage() {
                         "text-[10px] font-black uppercase tracking-wider block",
                         isDark ? "text-slate-400" : "text-slate-500"
                       )}>
-                        STARTER
+                        {t('subscription.starter', 'STARTER')}
                       </span>
                       <span className={cn(
                         "text-base sm:text-lg font-black block tracking-tight",
                         isDark ? "text-white" : "text-slate-900"
                       )}>
-                        ₹0 <span className={cn("text-[10px] font-normal", isDark ? "text-slate-500" : "text-slate-400")}>/mo</span>
+                        ₹0 <span className={cn("text-[10px] font-normal", isDark ? "text-slate-500" : "text-slate-400")}>/{t('subscription.mo', 'mo')}</span>
                       </span>
                       <span className={cn("text-[10px] font-bold block", isDark ? "text-slate-400" : "text-slate-600")}>
-                        3 properties
+                        {t('subscription.propsCountLower', '{{count}} properties', { count: 3 })}
                       </span>
                     </div>
                   </div>
 
                   {/* Col 3: PLUS Header Card */}
                   <div className="flex flex-col h-full justify-end">
-                    <div className="h-6 mb-1 flex items-center justify-center">
-                      <span className="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-indigo-500 to-blue-500 text-white text-[8px] font-black tracking-widest uppercase shadow-md whitespace-nowrap border border-indigo-300/40">
-                        MOST POPULAR
+                    <div className="min-h-[24px] mb-1 flex items-center justify-center">
+                      <span className="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-indigo-500 to-blue-500 text-white text-[8px] font-black tracking-widest uppercase shadow-md border border-indigo-300/40 text-center leading-tight break-words max-w-full">
+                        {t('subscription.mostPopularBadge', 'MOST POPULAR')}
                       </span>
                     </div>
                     <div className={cn(
@@ -934,25 +1003,25 @@ export default function ManagerSubscriptionPage() {
                         "text-[10px] font-black uppercase tracking-wider block",
                         isDark ? "text-indigo-400" : "text-indigo-700"
                       )}>
-                        ✦ PLUS
+                        ✦ {t('subscription.plus', 'PLUS')}
                       </span>
                       <span className={cn(
                         "text-base sm:text-lg font-black block tracking-tight",
                         isDark ? "text-white" : "text-slate-900"
                       )}>
-                        ₹1,499 <span className={cn("text-[10px] font-normal", isDark ? "text-indigo-400/70" : "text-indigo-600")}>/mo</span>
+                        ₹1,499 <span className={cn("text-[10px] font-normal", isDark ? "text-indigo-400/70" : "text-indigo-600")}>/{t('subscription.mo', 'mo')}</span>
                       </span>
                       <span className={cn("text-[10px] font-bold block", isDark ? "text-indigo-300" : "text-indigo-800")}>
-                        5 properties
+                        {t('subscription.propsCountLower', '{{count}} properties', { count: 5 })}
                       </span>
                     </div>
                   </div>
 
                   {/* Col 4: PRO Header Card */}
                   <div className="flex flex-col h-full justify-end">
-                    <div className="h-6 mb-1 flex items-center justify-center">
-                      <span className="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white text-[8px] font-black tracking-widest uppercase shadow-md whitespace-nowrap border border-violet-300/40">
-                        GROWING PORTFOLIOS
+                    <div className="min-h-[24px] mb-1 flex items-center justify-center">
+                      <span className="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white text-[8px] font-black tracking-widest uppercase shadow-md border border-violet-300/40 text-center leading-tight break-words max-w-full">
+                        {t('subscription.growingPortfoliosBadge', 'FOR GROWING PORTFOLIOS')}
                       </span>
                     </div>
                     <div className={cn(
@@ -965,16 +1034,16 @@ export default function ManagerSubscriptionPage() {
                         "text-[10px] font-black uppercase tracking-wider block",
                         isDark ? "text-violet-400" : "text-violet-700"
                       )}>
-                        ♛ PRO
+                        ♛ {t('subscription.pro', 'PRO')}
                       </span>
                       <span className={cn(
                         "text-base sm:text-lg font-black block tracking-tight",
                         isDark ? "text-white" : "text-slate-900"
                       )}>
-                        ₹2,999 <span className={cn("text-[10px] font-normal", isDark ? "text-violet-400/70" : "text-violet-600")}>/mo</span>
+                        ₹2,999 <span className={cn("text-[10px] font-normal", isDark ? "text-violet-400/70" : "text-violet-600")}>/{t('subscription.mo', 'mo')}</span>
                       </span>
                       <span className={cn("text-[10px] font-bold block", isDark ? "text-violet-300" : "text-violet-800")}>
-                        Unlimited (6+)
+                        {t('subscription.unlimitedPlus', 'Unlimited (6+)')}
                       </span>
                     </div>
                   </div>
@@ -999,7 +1068,7 @@ export default function ManagerSubscriptionPage() {
                         <Building2 className="w-3.5 h-3.5 text-indigo-500" />
                       </div>
                       <span className={cn("text-xs font-bold tracking-tight", isDark ? "text-white" : "text-slate-900")}>
-                        Properties Managed
+                        {t('subscription.propertiesManaged', 'Properties Managed')}
                       </span>
                     </div>
 
@@ -1026,7 +1095,7 @@ export default function ManagerSubscriptionPage() {
                         "px-3.5 py-1 rounded-full border font-mono font-bold text-xs shadow-sm",
                         isDark ? "bg-violet-500/15 border-violet-500/35 text-violet-300" : "bg-violet-100 border-violet-300 text-violet-800"
                       )}>
-                        Unlimited (6+)
+                        {t('subscription.unlimitedPlus', 'Unlimited (6+)')}
                       </span>
                     </div>
                   </div>
@@ -1045,7 +1114,7 @@ export default function ManagerSubscriptionPage() {
                         <Users className="w-3.5 h-3.5 text-indigo-500" />
                       </div>
                       <span className={cn("text-xs font-medium", isDark ? "text-slate-200" : "text-slate-700")}>
-                        Tenant &amp; Lease Directory
+                        {t('subscription.tenantLeaseDir', 'Tenant & Lease Directory')}
                       </span>
                     </div>
 
@@ -1091,7 +1160,7 @@ export default function ManagerSubscriptionPage() {
                         <Zap className="w-3.5 h-3.5 text-indigo-500" />
                       </div>
                       <span className={cn("text-xs font-medium", isDark ? "text-slate-200" : "text-slate-700")}>
-                        Maintenance Ticket Dispatch
+                        {t('subscription.maintenanceDispatch', 'Maintenance Ticket Dispatch')}
                       </span>
                     </div>
 
@@ -1137,7 +1206,7 @@ export default function ManagerSubscriptionPage() {
                         <TrendingUp className="w-3.5 h-3.5 text-indigo-500" />
                       </div>
                       <span className={cn("text-xs font-medium", isDark ? "text-slate-200" : "text-slate-700")}>
-                        Financial &amp; Revenue Analytics
+                        {t('subscription.financialAnalytics', 'Financial & Revenue Analytics')}
                       </span>
                     </div>
 
@@ -1178,7 +1247,7 @@ export default function ManagerSubscriptionPage() {
                         <FileText className="w-3.5 h-3.5 text-indigo-500" />
                       </div>
                       <span className={cn("text-xs font-medium", isDark ? "text-slate-200" : "text-slate-700")}>
-                        Enhanced PDF &amp; CSV Audit Exports
+                        {t('subscription.auditExports', 'Enhanced PDF & CSV Audit Exports')}
                       </span>
                     </div>
 
@@ -1219,7 +1288,7 @@ export default function ManagerSubscriptionPage() {
                         <ShieldCheck className="w-3.5 h-3.5 text-indigo-500" />
                       </div>
                       <span className={cn("text-xs font-medium", isDark ? "text-slate-200" : "text-slate-700")}>
-                        Priority Support &amp; Dispatch Assistance
+                        {t('subscription.prioritySupportDispatch', 'Priority Support & Dispatch Assistance')}
                       </span>
                     </div>
 
@@ -1260,7 +1329,7 @@ export default function ManagerSubscriptionPage() {
                         <FolderLock className="w-3.5 h-3.5 text-violet-500" />
                       </div>
                       <span className={cn("text-xs font-medium", isDark ? "text-slate-200" : "text-slate-700")}>
-                        Enterprise Multi-Manager Delegation &amp; API Access
+                        {t('subscription.enterpriseDelegation', 'Enterprise Multi-Manager Delegation & API Access')}
                       </span>
                     </div>
 
@@ -1278,7 +1347,7 @@ export default function ManagerSubscriptionPage() {
                         isDark ? "bg-violet-500/20 border-violet-400/40 text-violet-300 shadow-[0_0_12px_rgba(139,92,246,0.25)]" : "bg-violet-100 border-violet-300 text-violet-800"
                       )}>
                         <Check className="w-3 h-3 stroke-[3]" />
-                        <span className="text-[10px] font-black tracking-wider uppercase">Enterprise</span>
+                        <span className="text-[10px] font-black tracking-wider uppercase">{t('subscription.enterprise', 'Enterprise')}</span>
                       </div>
                     </div>
                   </div>
@@ -1289,8 +1358,8 @@ export default function ManagerSubscriptionPage() {
                   "pt-6 mt-4 border-t flex flex-col sm:flex-row items-center justify-between text-xs gap-2 px-3 sm:px-4",
                   isDark ? "border-slate-800/60 text-slate-400" : "border-slate-200 text-slate-600"
                 )}>
-                  <span className="font-medium">Choose the plan that fits your property operations.</span>
-                  <span className={cn("text-[11px]", isDark ? "text-slate-500" : "text-slate-400")}>Plans can be upgraded as your portfolio expands.</span>
+                  <span className="font-medium">{t('subscription.footerManagerChoose', 'Choose the plan that fits your property operations.')}</span>
+                  <span className={cn("text-[11px]", isDark ? "text-slate-500" : "text-slate-400")}>{t('subscription.footerUpgradeNote', 'Plans can be upgraded as your portfolio expands.')}</span>
                 </div>
               </div>
             </div>

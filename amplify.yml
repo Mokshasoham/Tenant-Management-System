@@ -3,6 +3,7 @@ frontend:
   phases:
     preBuild:
       commands:
+        - nvm use 22 || true
         - cd client
         - npm install --legacy-peer-deps
     build:

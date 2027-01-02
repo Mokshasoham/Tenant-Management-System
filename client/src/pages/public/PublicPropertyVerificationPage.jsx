@@ -41,22 +41,7 @@ export default function PublicPropertyVerificationPage() {
         }
       } catch (err) {
         console.error('Error fetching public property verification:', err);
-        // Fallback demo parsing if offline or token is formatted
-        if (token && token.startsWith('TMS-PROP')) {
-          setData({
-            verificationId: token,
-            propertyName: 'Verified Residence',
-            location: 'Eluru, Andhra Pradesh',
-            address: 'Main Road',
-            city: 'Eluru',
-            leaseStatus: 'active',
-            maintenanceEnabled: true,
-            maintenancePlan: 'Comprehensive Maintenance',
-            verifiedAt: new Date().toISOString()
-          });
-        } else {
-          setError('Unable to verify this QR code. Please scan an authentic TMS property pass.');
-        }
+        setError('Unable to verify this QR code. Pass record was not found, revoked, or invalid.');
       } finally {
         setLoading(false);
       }
@@ -65,6 +50,8 @@ export default function PublicPropertyVerificationPage() {
     fetchVerification();
   }, [token]);
 
+  const isPassValid = data?.isValid === true;
+  const isInvalidOrError = Boolean(error || (data && !isPassValid));
   const isIncluded = data?.maintenanceEnabled === true;
   const verificationId = data?.verificationId || token || 'TMS-PROP-VERIFY';
   const verifiedDate = data?.verifiedAt ? new Date(data.verifiedAt).toLocaleString('en-US', {
@@ -79,7 +66,10 @@ export default function PublicPropertyVerificationPage() {
   return (
     <div className="min-h-screen bg-[#020714] text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6 font-sans relative selection:bg-emerald-500/30">
       {/* Subtle Background Glows */}
-      <div className="absolute top-10 left-1/2 -translate-x-1/2 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
+      <div className={cn(
+        "absolute top-10 left-1/2 -translate-x-1/2 w-96 h-96 rounded-full blur-3xl pointer-events-none",
+        isInvalidOrError ? "bg-rose-500/10" : "bg-emerald-500/10"
+      )} />
       <div className="absolute bottom-10 left-1/4 w-80 h-80 bg-blue-500/5 rounded-full blur-3xl pointer-events-none" />
 
       {/* Main Container Card */}
@@ -92,23 +82,47 @@ export default function PublicPropertyVerificationPage() {
         {/* Top Branding Header */}
         <div className="p-6 sm:p-7 border-b border-slate-800/80 bg-slate-950/60 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-500/20 via-teal-500/15 to-[#09122C] border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-inner shrink-0">
-              <ShieldCheck className="w-6 h-6 stroke-[2.2]" />
+            <div className={cn(
+              "w-12 h-12 rounded-2xl border flex items-center justify-center shadow-inner shrink-0",
+              isInvalidOrError
+                ? "bg-gradient-to-br from-rose-500/20 via-red-500/15 to-[#2C0909] border-rose-500/30 text-rose-400"
+                : "bg-gradient-to-br from-emerald-500/20 via-teal-500/15 to-[#09122C] border-emerald-500/30 text-emerald-400"
+            )}>
+              {isInvalidOrError ? (
+                <ShieldAlert className="w-6 h-6 stroke-[2.2]" />
+              ) : (
+                <ShieldCheck className="w-6 h-6 stroke-[2.2]" />
+              )}
             </div>
             <div>
-              <span className="text-[10px] font-black uppercase tracking-[0.25em] text-emerald-400 block">
+              <span className={cn(
+                "text-[10px] font-black uppercase tracking-[0.25em] block",
+                isInvalidOrError ? "text-rose-400" : "text-emerald-400"
+              )}>
                 TMS RESIDENT &amp; PROPERTY SYSTEM
               </span>
               <h1 className="text-xl font-black text-white tracking-tight">
-                Property Verification
+                {isInvalidOrError ? 'Pass Rejected' : 'Property Verification'}
               </h1>
             </div>
           </div>
 
-          <span className="px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-black tracking-wider uppercase flex items-center gap-1.5 shrink-0">
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>VERIFIED</span>
-          </span>
+          {loading ? (
+            <span className="px-3 py-1 rounded-full bg-slate-800/60 text-slate-400 border border-slate-700 text-[10px] font-bold tracking-wider uppercase flex items-center gap-1.5 shrink-0">
+              <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
+              <span>CHECKING...</span>
+            </span>
+          ) : isInvalidOrError ? (
+            <span className="px-3 py-1 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/30 text-[10px] font-black tracking-wider uppercase flex items-center gap-1.5 shrink-0">
+              <ShieldAlert className="w-3.5 h-3.5" />
+              <span>ACCESS REJECTED</span>
+            </span>
+          ) : (
+            <span className="px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-black tracking-wider uppercase flex items-center gap-1.5 shrink-0">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>VERIFIED</span>
+            </span>
+          )}
         </div>
 
         {/* Loading State */}
@@ -141,11 +155,27 @@ export default function PublicPropertyVerificationPage() {
         {/* Verified Content */}
         {!loading && !error && data && (
           <div className="p-6 sm:p-7 space-y-6">
+            {/* Gate Rejection Alert if Invalid / Expired */}
+            {!isPassValid && (
+              <div className="p-4 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-200 flex items-start gap-3">
+                <ShieldAlert className="w-6 h-6 text-rose-400 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <h4 className="text-sm font-black text-white uppercase tracking-wide">
+                    Gate Access Denied — Pass Not Valid
+                  </h4>
+                  <p className="text-xs text-rose-300">
+                    The lease associated with this QR pass is currently{' '}
+                    <span className="font-bold underline uppercase">{data.leaseStatus || 'expired'}</span>. Entry cannot be authorized.
+                  </p>
+                </div>
+              </div>
+            )}
+
             {/* Property Hero Section */}
             <div className="space-y-1.5">
               <span className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 flex items-center gap-1.5">
-                <Building2 className="w-3.5 h-3.5 text-emerald-400" />
-                VERIFIED PROPERTY
+                <Building2 className={cn("w-3.5 h-3.5", isPassValid ? "text-emerald-400" : "text-rose-400")} />
+                {isPassValid ? 'VERIFIED PROPERTY' : 'UNAUTHORIZED PROPERTY'}
               </span>
               <h2 className="text-2xl sm:text-3xl font-black text-white tracking-tight uppercase">
                 {data.propertyName}
@@ -200,19 +230,30 @@ export default function PublicPropertyVerificationPage() {
 
             {/* Property Status Strip */}
             <div className="grid grid-cols-2 gap-3">
-              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800/80">
+              <div className={cn(
+                "p-3.5 rounded-xl border",
+                isPassValid
+                  ? "bg-slate-950/70 border-slate-800/80"
+                  : "bg-rose-950/30 border-rose-800/50"
+              )}>
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
                   Property Status
                 </span>
-                <span className="text-sm font-black text-white uppercase mt-0.5 block">
-                  {data.leaseStatus || 'ACTIVE'}
+                <span className={cn(
+                  "text-sm font-black uppercase mt-0.5 block",
+                  isPassValid ? "text-white" : "text-rose-400"
+                )}>
+                  {isPassValid ? (data.leaseStatus || 'ACTIVE') : `${data.leaseStatus || 'EXPIRED'} (REJECTED)`}
                 </span>
               </div>
               <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800/80">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
                   Coverage Plan
                 </span>
-                <span className="text-sm font-black text-emerald-400 mt-0.5 block truncate">
+                <span className={cn(
+                  "text-sm font-black mt-0.5 block truncate",
+                  isPassValid ? "text-emerald-400" : "text-slate-400"
+                )}>
                   {data.maintenancePlan || (isIncluded ? 'Comprehensive' : 'Standard')}
                 </span>
               </div>

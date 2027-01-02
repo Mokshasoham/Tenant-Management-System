@@ -21,6 +21,18 @@ export class RevenueReportService {
       paymentDate: { $exists: true, $ne: null, $gte: since }
     };
 
+    if (role === 'tenant' || role === 'technician') {
+      builder
+        .setSummary({ totalRevenue: 0, transactionCount: 0, monthsAnalyzed: months })
+        .addKPI('total_revenue', 'Total Collected Revenue', '₹0', '', 'positive')
+        .addKPI('transaction_count', 'Total Payments Processed', 0, '', 'neutral')
+        .addChart('area', 'Revenue Over Time', [], { x: 'month', y: 'revenue' })
+        .setTable(['Month', 'Total Revenue (₹)', 'Transactions'], [])
+        .setTrends([])
+        .setMeta({ filters });
+      return builder.build();
+    }
+
     if (role === 'manager' && userId) {
       const propIds = await getManagerPropertyIds(userId);
       if (propIds.length === 0) {
@@ -34,7 +46,22 @@ export class RevenueReportService {
           .setMeta({ filters });
         return builder.build();
       }
-      matchQuery.property = { $in: propIds };
+      if (filters.propertyId) {
+        if (!propIds.map(String).includes(String(filters.propertyId))) {
+          builder
+            .setSummary({ totalRevenue: 0, transactionCount: 0, monthsAnalyzed: months })
+            .addKPI('total_revenue', 'Total Collected Revenue', '₹0', '', 'positive')
+            .addKPI('transaction_count', 'Total Payments Processed', 0, '', 'neutral')
+            .addChart('area', 'Revenue Over Time', [], { x: 'month', y: 'revenue' })
+            .setTable(['Month', 'Total Revenue (₹)', 'Transactions'], [])
+            .setTrends([])
+            .setMeta({ filters });
+          return builder.build();
+        }
+        matchQuery.property = filters.propertyId;
+      } else {
+        matchQuery.property = { $in: propIds };
+      }
     } else if (filters.propertyId) {
       matchQuery.property = filters.propertyId;
     }

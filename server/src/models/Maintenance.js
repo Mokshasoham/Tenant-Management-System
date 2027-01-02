@@ -9,9 +9,13 @@ const noteSchema = new mongoose.Schema({
 
 const attachmentSchema = new mongoose.Schema({
     url: { type: String, required: true },
+    fileId: { type: mongoose.Schema.Types.ObjectId, ref: 'FileMetadata' },
     filename: { type: String, required: true },
     mimeType: { type: String },
     fileSizeBytes: { type: Number },
+    storageProvider: { type: String, enum: ['mongodb', 'r2', 's3', 'local'] },
+    storageBucket: { type: String, default: null },
+    storageKey: { type: String, default: null },
     uploadedAt: { type: Date, default: Date.now },
 });
 
@@ -257,9 +261,13 @@ const maintenanceSchema = new mongoose.Schema(
         }],
         voiceNotes: [{
             url: { type: String, required: true },
+            fileId: { type: mongoose.Schema.Types.ObjectId, ref: 'FileMetadata' },
             filename: { type: String },
             mimeType: { type: String },
             fileSizeBytes: { type: Number },
+            storageProvider: { type: String, enum: ['mongodb', 'r2', 's3', 'local'] },
+            storageBucket: { type: String, default: null },
+            storageKey: { type: String, default: null },
             durationSeconds: { type: Number, default: 0 },
             transcript: { type: String, default: '' },
             uploadedAt: { type: Date, default: Date.now }
@@ -326,5 +334,66 @@ maintenanceSchema.index({ requestedBy: 1 });
 maintenanceSchema.index({ property: 1 });
 maintenanceSchema.index({ status: 1 });
 maintenanceSchema.index({ priority: 1 });
+
+// Phase 4C.6: Compound index for manager property maintenance status count queries
+maintenanceSchema.index({ property: 1, status: 1 });
+
+// Phase 4C.6: Compound index for tenant maintenance status count queries
+maintenanceSchema.index({ requestedBy: 1, status: 1 });
+
+// Phase 4C.6: Compound index for tenant recent maintenance request listing sorted by recency
+maintenanceSchema.index({ requestedBy: 1, createdAt: -1 });
+
+/**
+ * Post-delete hook: clean up all maintenance photos, attachments, and voice notes from storage and FileMetadata.
+ * Mirrors Lease, Message, Payment, Property, and User deleteOne hooks; captures provider info before deletion.
+ */
+maintenanceSchema.post('deleteOne', { document: true, query: false }, async function () {
+    try {
+        const FileMetadata = mongoose.model('FileMetadata');
+        const { deleteFileFromStorage } = await import('../services/fileService.js');
+        const path = (await import('path')).default;
+        const metaMap = new Map();
+
+        const embeddedItems = [
+            ...(Array.isArray(this.attachments) ? this.attachments : []),
+            ...(Array.isArray(this.beforePhotos) ? this.beforePhotos : []),
+            ...(Array.isArray(this.duringPhotos) ? this.duringPhotos : []),
+            ...(Array.isArray(this.afterPhotos) ? this.afterPhotos : []),
+            ...(Array.isArray(this.voiceNotes) ? this.voiceNotes : []),
+        ];
+
+        for (const item of embeddedItems) {
+            if (item?.fileId && mongoose.Types.ObjectId.isValid(item.fileId)) {
+                const meta = await FileMetadata.findById(item.fileId);
+                if (meta && meta._id) {
+                    metaMap.set(String(meta._id), meta);
+                }
+            }
+        }
+
+        const relatedFiles = await FileMetadata.find({ relatedEntity: this._id, relatedModel: 'Maintenance' });
+        for (const meta of relatedFiles) {
+            if (meta && meta._id) {
+                metaMap.set(String(meta._id), meta);
+            }
+        }
+
+        for (const meta of metaMap.values()) {
+            try {
+                const cleanFilename = meta.key ? path.basename(meta.key) : meta.filename;
+                await deleteFileFromStorage(meta.key, cleanFilename, {
+                    storageProvider: meta.storageProvider,
+                    storageBucket: meta.storageBucket,
+                    url: meta.url,
+                });
+            } catch (fileErr) {
+                console.error(`[Maintenance.post(deleteOne)] File cleanup failed for key ${meta.key}:`, fileErr.message);
+            }
+        }
+    } catch (err) {
+        console.error('[Maintenance.post(deleteOne)] File cleanup error:', err);
+    }
+});
 
 export default mongoose.model('Maintenance', maintenanceSchema);

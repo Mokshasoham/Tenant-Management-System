@@ -24,6 +24,10 @@ const ExportJobSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: {}
     },
+    role: {
+      type: String,
+      default: null
+    },
     format: {
       type: String,
       required: true,

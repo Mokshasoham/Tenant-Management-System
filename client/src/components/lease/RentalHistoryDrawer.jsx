@@ -5,11 +5,13 @@ import {
     CreditCard, ShieldCheck, FileText, Download, AlertTriangle,
     RotateCcw, Sparkles, MapPin, User, CheckCircle2, Clock,
     Copy, Check, ExternalLink, Bed, Bath, Maximize2, Compass,
-    Mail, Phone, Shield
+    Mail, Phone, Shield, Loader2
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { resolveMediaUrl } from '../../utils/propertyHelper';
+import { downloadAuthenticatedReport } from '../../utils/fileAccess';
 import { leaseService } from '../../services/api';
+import { useLanguage } from '../../context/LanguageContext';
 
 const STATUS_BADGE_STYLES = {
     expired: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30',
@@ -64,13 +66,32 @@ function ArchitecturalPlaceholder({ propertyType = 'Residence', className = '' }
     );
 }
 
+const extractLeaseFileId = (lease) => {
+    if (!lease) return null;
+    const latestDoc = Array.isArray(lease.documents) && lease.documents.length > 0
+        ? lease.documents[lease.documents.length - 1]
+        : null;
+    const candidates = [latestDoc?.fileId, lease.fileId, latestDoc?.url, lease.pdfUrl];
+    for (const candidate of candidates) {
+        if (!candidate) continue;
+        const str = String(candidate);
+        if (/^[a-f\d]{24}$/i.test(str)) return str;
+        const match = str.match(/\/api\/files\/download\/([a-f\d]{24})/i);
+        if (match) return match[1];
+    }
+    return null;
+};
+
 export default function RentalHistoryDrawer({ open, onClose }) {
+    const { t, formatCurrency: fmtCurr, formatDate: fmtDate } = useLanguage();
     const [leases, setLeases] = useState([]);
     const [propertiesCount, setPropertiesCount] = useState(0);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
     const [selectedLease, setSelectedLease] = useState(null);
     const [copiedId, setCopiedId] = useState(false);
+    const [downloadingPdf, setDownloadingPdf] = useState(false);
+    const [pdfError, setPdfError] = useState(null);
     const drawerRef = useRef(null);
 
     // Fetch history whenever drawer opens
@@ -128,6 +149,54 @@ export default function RentalHistoryDrawer({ open, onClose }) {
         setTimeout(() => setCopiedId(false), 2000);
     };
 
+    const handleSelectLease = (leaseItem) => {
+        setPdfError(null);
+        setSelectedLease(leaseItem);
+    };
+
+    const handleDownloadPdf = async () => {
+        if (!selectedLease?._id || downloadingPdf) return;
+        setDownloadingPdf(true);
+        setPdfError(null);
+        try {
+            let activeLease = selectedLease;
+            let fileId = extractLeaseFileId(activeLease);
+
+            if (!fileId) {
+                const res = await leaseService.generateLeasePdf(selectedLease._id, { forceRegenerate: false });
+                const payload = res?.data || res;
+                const updatedLease = payload?.lease;
+                fileId = payload?.pdf?.fileId || extractLeaseFileId(updatedLease);
+
+                if (updatedLease) {
+                    activeLease = { ...selectedLease, ...updatedLease };
+                    setSelectedLease(activeLease);
+                    setLeases(prev => prev.map(item => (item._id === activeLease._id ? activeLease : item)));
+                }
+            }
+
+            if (!fileId) {
+                throw new Error('Lease PDF is not available yet. Both tenant and manager signatures are required.');
+            }
+
+            const safeLeaseNum = (activeLease.leaseNumber || activeLease._id || 'agreement')
+                .toString()
+                .replace(/[^a-zA-Z0-9_-]/g, '_');
+            const ok = await downloadAuthenticatedReport(
+                `/files/download/${fileId}?download=true`,
+                `Lease_${safeLeaseNum}.pdf`
+            );
+            if (!ok) {
+                setPdfError('Failed to download the lease agreement PDF. Please try again.');
+            }
+        } catch (err) {
+            console.error('Failed to download lease agreement PDF:', err);
+            setPdfError(err?.message || 'Unable to download the lease agreement PDF. Please try again.');
+        } finally {
+            setDownloadingPdf(false);
+        }
+    };
+
     // Group leases by Year for Timeline structure
     const groupedByYear = useMemo(() => {
         const groups = {};
@@ -160,7 +229,7 @@ export default function RentalHistoryDrawer({ open, onClose }) {
             />
 
             {/* Slide-out Drawer Panel */}
-            <div className="fixed inset-y-0 right-0 max-w-full flex pl-4 sm:pl-10 pointer-events-none">
+            <div className="fixed inset-y-0 right-0 max-w-full flex pl-0 sm:pl-10 pointer-events-none">
                 <motion.div
                     ref={drawerRef}
                     initial={{ x: '100%' }}
@@ -170,22 +239,22 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                     className="w-screen max-w-xl bg-card border-l border-border/80 shadow-2xl flex flex-col pointer-events-auto overflow-hidden"
                 >
                     {/* Top Drawer Header */}
-                    <div className="px-6 py-5 border-b border-border/80 flex items-center justify-between bg-gradient-to-r from-card via-muted/30 to-card">
-                        <div className="flex items-center gap-3.5">
-                            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-500/20 to-teal-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 flex items-center justify-center shadow-lg shadow-emerald-500/10 shrink-0">
+                    <div className="px-4 sm:px-6 py-3.5 sm:py-5 border-b border-border/80 flex items-center justify-between bg-gradient-to-r from-card via-muted/30 to-card">
+                        <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 pr-2">
+                            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-emerald-500/20 to-teal-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 flex items-center justify-center shadow-lg shadow-emerald-500/10 shrink-0">
                                 <History className="w-5 h-5 animate-spin-slow" />
                             </div>
-                            <div>
+                            <div className="min-w-0">
                                 <div className="flex items-center gap-2">
-                                    <span className="text-[10px] font-black uppercase tracking-[0.25em] text-emerald-600 dark:text-emerald-400">
-                                        Resident Portfolio
+                                    <span className="text-[10px] font-black uppercase tracking-[0.25em] text-emerald-600 dark:text-emerald-400 truncate">
+                                        {t('lease.residentPortfolioBadge', 'Resident Portfolio')}
                                     </span>
                                 </div>
-                                <h2 id="rental-journey-title" className="text-lg font-black text-foreground tracking-tight flex items-center gap-2">
-                                    Rental Journey
+                                <h2 id="rental-journey-title" className="text-base sm:text-lg font-black text-foreground tracking-tight flex items-center gap-2 truncate">
+                                    {t('lease.journeyTitle', 'Rental Journey')}
                                 </h2>
-                                <p className="text-xs text-muted-foreground font-medium">
-                                    Your previous homes, stays &amp; rental agreements
+                                <p className="text-xs text-muted-foreground font-medium truncate">
+                                    {t('lease.journeySubtitle', 'Your previous homes, stays & rental agreements')}
                                 </p>
                             </div>
                         </div>
@@ -193,15 +262,15 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                         <button
                             type="button"
                             onClick={onClose}
-                            aria-label="Close rental journey"
-                            className="p-2.5 rounded-2xl text-muted-foreground hover:text-foreground hover:bg-muted/80 border border-transparent hover:border-border transition-all cursor-pointer"
+                            aria-label={t('lease.journeyTitle', 'Close rental journey')}
+                            className="p-2 sm:p-2.5 rounded-2xl text-muted-foreground hover:text-foreground hover:bg-muted/80 border border-transparent hover:border-border transition-all cursor-pointer shrink-0"
                         >
                             <X className="w-5 h-5" />
                         </button>
                     </div>
 
                     {/* Main Scrollable Drawer Content */}
-                    <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
+                    <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 sm:space-y-6">
                         {/* Loading State Skeleton */}
                         {loading && (
                             <div className="space-y-5 animate-pulse">
@@ -237,7 +306,7 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                                 </div>
                                 <div className="space-y-1">
                                     <h3 className="text-base font-black text-rose-600 dark:text-rose-400">
-                                        Unable to load your rental journey
+                                        {t('lease.loadHistoryError', 'Unable to load your rental journey')}
                                     </h3>
                                     <p className="text-xs text-muted-foreground max-w-sm mx-auto">
                                         Something went wrong while retrieving your historical records. Please try again.
@@ -248,7 +317,7 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                                     className="px-5 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black uppercase tracking-wider transition-all inline-flex items-center gap-2 shadow-lg shadow-rose-600/20 cursor-pointer"
                                 >
                                     <RotateCcw className="w-3.5 h-3.5" />
-                                    <span>Try Again</span>
+                                    <span>{t('lease.tryAgain', 'Try Again')}</span>
                                 </button>
                             </div>
                         )}
@@ -261,11 +330,11 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                                 </div>
                                 <div className="space-y-2">
                                     <span className="text-[10px] font-black uppercase tracking-[0.25em] text-emerald-600 dark:text-emerald-400">
-                                        Your Journey Starts Here
+                                        {t('lease.journeyStartsHere', 'Your Journey Starts Here')}
                                     </span>
-                                    <h3 className="text-lg font-black text-foreground">No Completed Stays Yet</h3>
+                                    <h3 className="text-lg font-black text-foreground">{t('lease.noPastStaysTitle', 'No Completed Stays Yet')}</h3>
                                     <p className="text-xs text-muted-foreground max-w-xs mx-auto leading-relaxed">
-                                        Your previous homes and tenancy records will appear here as chapters in your rental journey once you conclude a lease.
+                                        {t('lease.noPastStaysDesc', 'Your previous homes and tenancy records will appear here as chapters in your rental journey once you conclude a lease.')}
                                     </p>
                                 </div>
                             </div>
@@ -318,7 +387,7 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                                 {/* Most Recent Stay Spotlight */}
                                 {mostRecentLease && (
                                     <div
-                                        onClick={() => setSelectedLease(mostRecentLease)}
+                                        onClick={() => handleSelectLease(mostRecentLease)}
                                         className="p-3.5 rounded-2xl bg-emerald-500/5 hover:bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-between gap-3 cursor-pointer transition-colors group"
                                     >
                                         <div className="min-w-0 flex-1 space-y-0.5">
@@ -357,23 +426,28 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                                 {/* Top Navigation Bar */}
                                 <div className="flex items-center justify-between">
                                     <button
-                                        onClick={() => setSelectedLease(null)}
+                                        type="button"
+                                        onClick={() => handleSelectLease(null)}
                                         className="inline-flex items-center gap-2 text-xs font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 cursor-pointer group"
                                     >
                                         <ChevronLeft className="w-4 h-4 transition-transform group-hover:-translate-x-1" />
                                         <span>Back to Timeline</span>
                                     </button>
 
-                                    <a
-                                        href={`/api/leases/${selectedLease._id}/generate-pdf`}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-muted/80 hover:bg-muted border border-border text-foreground text-[11px] font-black uppercase tracking-wider transition-all"
+                                    <button
+                                        type="button"
+                                        onClick={handleDownloadPdf}
+                                        disabled={downloadingPdf}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-muted/80 hover:bg-muted border border-border text-foreground text-[11px] font-black uppercase tracking-wider transition-all disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                                         title="Download Agreement PDF"
                                     >
-                                        <Download className="w-3.5 h-3.5 text-emerald-500" />
-                                        <span>PDF</span>
-                                    </a>
+                                        {downloadingPdf ? (
+                                            <Loader2 className="w-3.5 h-3.5 text-emerald-500 animate-spin" />
+                                        ) : (
+                                            <Download className="w-3.5 h-3.5 text-emerald-500" />
+                                        )}
+                                        <span>{downloadingPdf ? 'Preparing...' : 'PDF'}</span>
+                                    </button>
                                 </div>
 
                                 {/* Panoramic Property Profile Hero */}
@@ -596,16 +670,27 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                                     </div>
                                 )}
 
+                                {pdfError && (
+                                    <div role="alert" className="p-3.5 rounded-2xl border border-rose-500/25 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-2">
+                                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                                        <span>{pdfError}</span>
+                                    </div>
+                                )}
+
                                 {/* Full Width Download PDF CTA */}
-                                <a
-                                    href={`/api/leases/${selectedLease._id}/generate-pdf`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="w-full py-4 px-5 rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-xl shadow-emerald-600/25 transition-all hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
+                                <button
+                                    type="button"
+                                    onClick={handleDownloadPdf}
+                                    disabled={downloadingPdf}
+                                    className="w-full py-4 px-5 rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-xl shadow-emerald-600/25 transition-all hover:scale-[1.01] active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                                 >
-                                    <Download className="w-4 h-4" />
-                                    <span>Download Signed Agreement (PDF)</span>
-                                </a>
+                                    {downloadingPdf ? (
+                                        <Loader2 className="w-4 h-4 animate-spin" />
+                                    ) : (
+                                        <Download className="w-4 h-4" />
+                                    )}
+                                    <span>{downloadingPdf ? 'Preparing Agreement PDF...' : 'Download Signed Agreement (PDF)'}</span>
+                                </button>
                             </motion.div>
                         )}
 
@@ -642,7 +727,7 @@ export default function RentalHistoryDrawer({ open, onClose }) {
 
                                                 {/* Luxury Real Estate Showcase Card */}
                                                 <div
-                                                    onClick={() => setSelectedLease(lease)}
+                                                    onClick={() => handleSelectLease(lease)}
                                                     className="rounded-3xl border border-border/80 bg-card/90 dark:bg-slate-900/80 backdrop-blur-md hover:border-emerald-500/40 shadow-sm hover:shadow-xl hover:shadow-emerald-500/5 transition-all duration-300 overflow-hidden cursor-pointer group-hover:-translate-y-1"
                                                 >
                                                     {/* Wide Aspect Ratio Image Banner */}
@@ -677,7 +762,7 @@ export default function RentalHistoryDrawer({ open, onClose }) {
 
                                                             {/* Bottom Image Details */}
                                                             <div className="space-y-0.5">
-                                                                <h4 className="text-base sm:text-lg font-black text-white tracking-tight drop-shadow-md truncate group-hover:text-emerald-300 transition-colors">
+                                                                <h4 className="text-sm sm:text-base font-black text-white tracking-tight drop-shadow-md line-clamp-2 break-words leading-snug group-hover:text-emerald-300 transition-colors">
                                                                     {prop.name || 'Rental Agreement'}
                                                                 </h4>
                                                                 <p className="text-xs text-white/80 flex items-center gap-1.5 truncate">
@@ -692,7 +777,7 @@ export default function RentalHistoryDrawer({ open, onClose }) {
 
                                                     {/* Card Body Information */}
                                                     <div className="p-4 sm:p-4.5 space-y-3">
-                                                        <div className="flex items-center justify-between gap-2">
+                                                        <div className="flex flex-col xs:flex-row xs:items-center justify-between gap-2">
                                                             <div>
                                                                 <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground/70 block">
                                                                     Monthly Rent
@@ -724,7 +809,7 @@ export default function RentalHistoryDrawer({ open, onClose }) {
                                                                 type="button"
                                                                 onClick={(e) => {
                                                                     e.stopPropagation();
-                                                                    setSelectedLease(lease);
+                                                                    handleSelectLease(lease);
                                                                 }}
                                                                 className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 group-hover:text-emerald-500 transition-colors"
                                                             >

@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { motion } from 'framer-motion';
 import GoogleSignInButton from '../components/GoogleSignInButton';
 import useAuthStore from '../context/authStore';
-import { Mail, Lock, Building2, ArrowRight, ShieldCheck, Sparkles, Check } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
+import { Mail, Lock, Building2, ArrowRight, ShieldCheck, Sparkles, Check, Clock } from 'lucide-react';
 import { Input } from '../components/PremiumUI';
 import PageTransition from '../components/PageTransition';
 import PublicNavbar from '../components/PublicNavbar';
@@ -12,18 +13,46 @@ import ForgotPasswordModal from '../components/ForgotPasswordModal';
 
 const LOGIN_BG_IMAGE = "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?q=80&w=2070&auto=format&fit=crop";
 
+const formatCountdown = (seconds) => {
+  const safeSec = Math.max(0, Number(seconds) || 0);
+  const mins = Math.floor(safeSec / 60);
+  const secs = safeSec % 60;
+  if (mins <= 0) return `${secs}s`;
+  return `${mins}m ${String(secs).padStart(2, '0')}s`;
+};
+
 export default function LoginPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { t, translateApiError } = useLanguage();
   const { register, handleSubmit, formState: { errors }, setValue } = useForm();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
+  const [retryCountdownSec, setRetryCountdownSec] = useState(0);
   const [isForgotModalOpen, setIsForgotModalOpen] = useState(false);
   const [requires2FA, setRequires2FA] = useState(false);
-  const [tempUserId, setTempUserId] = useState(null);
+  const [twoFactorChallenge, setTwoFactorChallenge] = useState(null);
   const [twoFactorToken, setTwoFactorToken] = useState('');
 
   const login = useAuthStore((state) => state.login);
   const verify2FALogin = useAuthStore((state) => state.verify2FALogin);
+
+  React.useEffect(() => {
+    if (searchParams.get('forgotPassword') === '1') {
+      setIsForgotModalOpen(true);
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('forgotPassword');
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
+  React.useEffect(() => {
+    if (retryCountdownSec <= 0) return undefined;
+    const timer = setInterval(() => {
+      setRetryCountdownSec((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [retryCountdownSec]);
 
   // Pre-warm backend on mount to eliminate cold-start delay
   React.useEffect(() => {
@@ -38,9 +67,19 @@ export default function LoginPage() {
 
     if (requires2FA) {
       try {
-        await verify2FALogin(tempUserId, twoFactorToken);
+        await verify2FALogin(twoFactorChallenge, twoFactorToken);
+        setRetryCountdownSec(0);
+        setTwoFactorChallenge(null);
         navigate('/dashboard');
       } catch (err) {
+        const status = err?.status || err?.response?.status;
+        if (status === 429) {
+          setRetryCountdownSec(Number(err?.retryAfterSeconds || err?.data?.retryAfterSeconds || 900));
+        } else if (status === 401 || err?.code === 'INVALID_OR_EXPIRED_2FA_CHALLENGE') {
+          setRequires2FA(false);
+          setTwoFactorChallenge(null);
+          setTwoFactorToken('');
+        }
         setError(err.message || 'Invalid 2FA token');
         setIsLoading(false);
       }
@@ -49,9 +88,10 @@ export default function LoginPage() {
 
     try {
       const res = await login(data.email, data.password);
+      setRetryCountdownSec(0);
       if (res?.requires2FA) {
         setRequires2FA(true);
-        setTempUserId(res.userId);
+        setTwoFactorChallenge(res.challengeToken || null);
         setIsLoading(false);
       } else {
         const loggedUser = res?.data?.user || JSON.parse(localStorage.getItem('user') || '{}');
@@ -62,8 +102,12 @@ export default function LoginPage() {
         }
       }
     } catch (err) {
+      const status = err?.status || err?.response?.status;
       let msg = err?.message || 'Login failed. Please try again.';
-      if (msg.includes('timeout of') || msg.includes('Network Error')) {
+      if (status === 429 || err?.code === 'RATE_LIMIT_EXCEEDED') {
+        const waitSec = Number(err?.retryAfterSeconds || err?.data?.retryAfterSeconds || 900);
+        setRetryCountdownSec(waitSec);
+      } else if (msg.includes('timeout of') || msg.includes('Network Error')) {
         msg = 'Cloud server was warming up. Please click Sign In again.';
       }
       setError(msg);
@@ -96,10 +140,10 @@ export default function LoginPage() {
                 </div>
 
                 <h1 className="text-3xl sm:text-4xl font-black text-slate-900 dark:text-white tracking-tight">
-                  Welcome back.
+                  {t('auth.loginTitle', 'Welcome back.')}
                 </h1>
                 <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-medium mt-1.5">
-                  Continue managing your home with confidence.
+                  {t('auth.loginSubtitle', 'Continue managing your home with confidence.')}
                 </p>
               </div>
 
@@ -108,9 +152,25 @@ export default function LoginPage() {
                 <motion.div
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
-                  className="bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-300 px-4 py-3 rounded-2xl text-xs font-bold"
+                  role="alert"
+                  className="bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-300 px-4 py-3 rounded-2xl text-xs font-bold space-y-2"
                 >
-                  {error}
+                  <div>{translateApiError(error)}</div>
+                  {retryCountdownSec > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-rose-500/20 text-[11px] font-semibold">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5" />
+                        Retry available in {formatCountdown(retryCountdownSec)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsForgotModalOpen(true)}
+                        className="underline font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                      >
+                        Reset password instead
+                      </button>
+                    </div>
+                  )}
                 </motion.div>
               )}
 
@@ -119,10 +179,10 @@ export default function LoginPage() {
                 {requires2FA ? (
                   <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-2">
                     <p className="text-xs text-slate-600 dark:text-slate-300 font-semibold">
-                      Please enter the 6-digit authentication code from your authenticator app.
+                      {t('auth.twoFactorDesc', 'Please enter the 6-digit authentication code from your authenticator app.')}
                     </p>
                     <Input
-                      label="6-Digit Token"
+                      label={t('auth.twoFactorTitle', '6-Digit Token')}
                       type="text"
                       placeholder="123456"
                       value={twoFactorToken}
@@ -134,30 +194,30 @@ export default function LoginPage() {
                 ) : (
                   <>
                     <Input
-                      label="Email Address"
+                      label={t('auth.email', 'Email Address')}
                       type="email"
-                      placeholder="you@example.com"
+                      placeholder={t('auth.emailPlaceholder', 'you@example.com')}
                       error={errors.email?.message}
                       {...register('email', {
-                        required: 'Email is required',
+                        required: t('errors.requiredField', 'Email is required'),
                         pattern: {
                           value: /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i,
-                          message: 'Invalid email address',
+                          message: t('errors.invalidEmail', 'Invalid email address'),
                         },
                       })}
                     />
 
                     <div className="space-y-1">
                       <Input
-                        label="Password"
+                        label={t('auth.password', 'Password')}
                         type="password"
                         placeholder="••••••••"
                         error={errors.password?.message}
                         {...register('password', {
-                          required: 'Password is required',
+                          required: t('errors.requiredField', 'Password is required'),
                           minLength: {
                             value: 8,
-                            message: 'Password must be at least 8 characters',
+                            message: t('errors.passwordMinLength', 'Password must be at least 8 characters'),
                           },
                         })}
                       />
@@ -167,7 +227,7 @@ export default function LoginPage() {
                           onClick={() => setIsForgotModalOpen(true)}
                           className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer"
                         >
-                          Forgot password?
+                          {t('auth.forgotPassword', 'Forgot password?')}
                         </button>
                       </div>
                     </div>
@@ -179,7 +239,7 @@ export default function LoginPage() {
                   disabled={isLoading}
                   className="w-full py-4 rounded-2xl text-xs font-black uppercase tracking-wider text-white bg-gradient-to-r from-emerald-500 via-teal-600 to-emerald-600 shadow-xl shadow-emerald-500/25 hover:shadow-emerald-500/40 hover:-translate-y-0.5 active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                 >
-                  {isLoading ? 'Verifying...' : (requires2FA ? 'Verify Code' : 'Sign In')}
+                  {isLoading ? t('auth.signingIn', 'Verifying...') : (requires2FA ? t('auth.verifyCode', 'Verify Code') : t('auth.signInBtn', 'Sign In'))}
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </form>
@@ -192,7 +252,7 @@ export default function LoginPage() {
                       <div className="w-full border-t border-slate-200 dark:border-white/10" />
                     </div>
                     <div className="relative flex justify-center text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                      <span className="px-3 bg-white dark:bg-[#0B1424]">Or continue with</span>
+                      <span className="px-3 bg-white dark:bg-[#0B1424]">{t('auth.orContinueWith', 'Or continue with')}</span>
                     </div>
                   </div>
 
@@ -200,7 +260,7 @@ export default function LoginPage() {
                     onError={setError}
                     setIsLoading={setIsLoading}
                     navigate={navigate}
-                    text="Continue with Google"
+                    text={t('auth.googleSignIn', 'Continue with Google')}
                   />
                 </div>
               )}
@@ -208,9 +268,9 @@ export default function LoginPage() {
               {/* Sign up Link */}
               <div className="pt-4 border-t border-slate-200 dark:border-white/10 text-center">
                 <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-                  New to the platform?{' '}
+                  {t('auth.noAccount', 'New to the platform?')}{' '}
                   <Link to="/register" className="text-emerald-600 dark:text-emerald-400 font-black hover:underline underline-offset-4">
-                    Create Account
+                    {t('auth.signUpLink', 'Create Account')}
                   </Link>
                 </p>
               </div>

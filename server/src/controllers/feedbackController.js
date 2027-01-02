@@ -12,6 +12,7 @@ import {
   recalculatePropertyRating,
   isUserLeaseOwner,
 } from '../services/feedbackService.js';
+import { isManagerPropertyOwner } from '../utils/managerHelper.js';
 
 const ALLOWED_CATEGORY_KEYS = [
   'propertyCondition',
@@ -265,9 +266,14 @@ export const getLeaseFeedback = asyncHandler(async (req, res) => {
   }
 
   const isOwner = await isUserLeaseOwner(lease, userId);
-  const isManager = lease.property?.manager?.toString() === userId?.toString() ||
-                    lease.property?.owner?.toString() === userId?.toString() ||
-                    req.user?.role === 'admin';
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+  const isManager = isAdmin ||
+                    (req.user?.role === 'manager' && (
+                      lease.property?.manager?.toString() === userId?.toString() ||
+                      lease.property?.owner?.toString() === userId?.toString() ||
+                      await isManagerPropertyOwner(lease.property?._id || lease.property, userId)
+                    ));
 
   if (!isOwner && !isManager) {
     throw new AppError('Not authorized to view feedback for this lease', 403);
@@ -358,9 +364,14 @@ export const updateFeedbackStatus = asyncHandler(async (req, res) => {
   }
 
   const userId = req.user?.userId || req.user?._id;
-  const isManager = feedback.property?.manager?.toString() === userId?.toString() ||
-                    feedback.property?.owner?.toString() === userId?.toString() ||
-                    req.user?.role === 'admin';
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+  const isManager = isAdmin ||
+                    (req.user?.role === 'manager' && (
+                      feedback.property?.manager?.toString() === userId?.toString() ||
+                      feedback.property?.owner?.toString() === userId?.toString() ||
+                      await isManagerPropertyOwner(feedback.property?._id || feedback.property, userId)
+                    ));
 
   if (!isManager) {
     throw new AppError('Not authorized to moderate this feedback', 403);

@@ -1,6 +1,7 @@
 import { jest, describe, beforeAll, afterAll, it, expect } from '@jest/globals';
 import mongoose from 'mongoose';
 import config from '../../../src/config/config.js';
+import { safeConnectTestDb, safeDisconnectTestDb } from '../../helpers/testDbGuard.js';
 import User from '../../../src/models/User.js';
 import Property from '../../../src/models/Property.js';
 import Verification from '../../../src/models/Verification.js';
@@ -17,7 +18,7 @@ describe('Phase 3.6.4 Facial Biometric & Liveness Verification Unit Tests', () =
   beforeAll(async () => {
     jest.setTimeout(30000);
     if (mongoose.connection.readyState === 0) {
-      await mongoose.connect(config.MONGODB_URI);
+      await safeConnectTestDb();
     }
     await seedVerificationDefaults();
 

@@ -6,6 +6,71 @@ import storageConfig from '../config/storage.js';
 import { PLATFORM_VERSION } from '../version.js';
 
 /**
+ * Checks whether candidatePath is strictly contained within rootPath using path.relative().
+ * Prevents traversal, absolute re-rooting, and prefix-matching sibling directory escapes.
+ */
+export const isPathWithinRoot = (rootPath, candidatePath) => {
+  if (!rootPath || !candidatePath) return false;
+  const resolvedRoot = path.resolve(rootPath);
+  const resolvedCandidate = path.resolve(candidatePath);
+  const relative = path.relative(resolvedRoot, resolvedCandidate);
+  return Boolean(relative && !relative.startsWith('..') && !path.isAbsolute(relative));
+};
+
+/**
+ * Validates category and filename segments, then resolves a fully validated path inside storageRoot.
+ * Rejects empty values, '.', '..', path separators ('/' and '\'), drive letters, and UNC paths.
+ */
+export const resolveSafeStoragePath = (storageRoot, category, filename) => {
+  if (!storageRoot || typeof storageRoot !== 'string') {
+    throw new Error('Invalid storage root directory');
+  }
+
+  if (!category || typeof category !== 'string' || !category.trim()) {
+    throw new Error('Invalid storage category');
+  }
+
+  if (!filename || typeof filename !== 'string' || !filename.trim()) {
+    throw new Error('Invalid storage filename');
+  }
+
+  const trimmedCategory = category.trim();
+  const trimmedFilename = filename.trim();
+
+  // Reject traversal markers (. or ..)
+  if (trimmedCategory === '.' || trimmedCategory === '..' || trimmedFilename === '.' || trimmedFilename === '..') {
+    throw new Error('Invalid path segments (. or .. not permitted)');
+  }
+
+  // Reject drive-letter prefixes or UNC network prefixes
+  if (/^[a-zA-Z]:/.test(trimmedCategory) || /^[a-zA-Z]:/.test(trimmedFilename) ||
+      trimmedCategory.startsWith('\\\\') || trimmedFilename.startsWith('\\\\')) {
+    throw new Error('Drive letters and UNC paths are not permitted');
+  }
+
+  // Reject null bytes
+  if (trimmedCategory.includes('\0') || trimmedFilename.includes('\0')) {
+    throw new Error('Null bytes are not permitted in storage path');
+  }
+
+  // Reject path separators in category or filename
+  if (trimmedCategory.includes('/') || trimmedCategory.includes('\\') ||
+      trimmedFilename.includes('/') || trimmedFilename.includes('\\')) {
+    throw new Error('Path separators are not permitted in category or filename');
+  }
+
+  const resolvedRoot = path.resolve(storageRoot);
+  const resolvedTarget = path.resolve(resolvedRoot, trimmedCategory, trimmedFilename);
+
+  // Strict path.relative boundary containment verification
+  if (!isPathWithinRoot(resolvedRoot, resolvedTarget)) {
+    throw new Error('Path traversal outside storage root detected');
+  }
+
+  return resolvedTarget;
+};
+
+/**
  * Local Filesystem Storage Provider implementing the stable StorageProvider contract.
  */
 class LocalStorageProvider extends StorageProvider {
@@ -52,27 +117,37 @@ class LocalStorageProvider extends StorageProvider {
   }
 
   async upload(fileBuffer, filename, mimeType, category) {
-    const targetDir = path.join(this.basePath, category);
+    const filePath = resolveSafeStoragePath(this.basePath, category || 'uploads', filename);
+    const targetDir = path.dirname(filePath);
+
     if (!fs.existsSync(targetDir)) {
       fs.mkdirSync(targetDir, { recursive: true });
     }
 
-    const filePath = path.join(targetDir, filename);
     await fs.promises.writeFile(filePath, fileBuffer);
-    
-    const virtualPath = `/uploads/${category}/${filename}`;
+
+    const safeCategory = path.basename(path.dirname(filePath));
+    const safeFilename = path.basename(filePath);
+    const virtualPath = `/uploads/${safeCategory}/${safeFilename}`;
     logger.info(`File uploaded successfully to local disk: ${virtualPath}`);
     return {
       success: true,
-      filename,
-      category,
+      filename: safeFilename,
+      category: safeCategory,
       filePath,
       url: virtualPath
     };
   }
 
   async delete(filename, category) {
-    const filePath = path.join(this.basePath, category, filename);
+    let filePath;
+    try {
+      filePath = resolveSafeStoragePath(this.basePath, category || 'uploads', filename);
+    } catch (err) {
+      logger.warn(`Invalid path in delete: ${err.message}`);
+      return false;
+    }
+
     if (fs.existsSync(filePath)) {
       await fs.promises.unlink(filePath);
       logger.info(`File deleted successfully from local disk: ${filePath}`);

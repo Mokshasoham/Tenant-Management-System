@@ -9,10 +9,13 @@ const __dirname = dirname(__filename);
 const config = {
   // Server
   NODE_ENV: process.env.NODE_ENV || 'development',
+  APP_ENV: process.env.APP_ENV || (process.env.NODE_ENV === 'production' ? 'production' : 'development'),
   PORT: process.env.PORT || 5000,
   BASE_URL: process.env.BASE_URL || 'http://localhost:5000',
   FRONTEND_BASE_URL: process.env.FRONTEND_BASE_URL || process.env.CLIENT_URL || 'http://localhost:5173',
   CLIENT_URL: process.env.FRONTEND_BASE_URL || process.env.CLIENT_URL || 'http://localhost:5173',
+  ENABLE_MOCK_PAYMENTS: process.env.ENABLE_MOCK_PAYMENTS === 'true',
+  MOCK_PAYMENT_SECRET: process.env.MOCK_PAYMENT_SECRET || '',
   
   // Database
   MONGODB_URI: process.env.MONGODB_URI || 'mongodb://localhost:27017/tenant-management-system',
@@ -37,8 +40,10 @@ const config = {
   
   // Resend API Configuration
   RESEND_API_KEY: process.env.RESEND_API_KEY,
-  EMAIL_FROM: process.env.EMAIL_FROM || 'onboarding@resend.dev',
-  EMAIL_REPLY_TO: process.env.EMAIL_REPLY_TO || 'support@yourdomain.com',
+  EMAIL_FROM: (process.env.EMAIL_FROM || '').trim(),
+  EMAIL_REPLY_TO: (process.env.EMAIL_REPLY_TO || '').trim(),
+  RESEND_ALLOW_SANDBOX_SENDER: (process.env.RESEND_ALLOW_SANDBOX_SENDER || '').trim().toLowerCase() === 'true',
+  RESEND_TEST_RECIPIENT_EMAIL: (process.env.RESEND_TEST_RECIPIENT_EMAIL || '').trim().toLowerCase(),
   
   // Logs
   LOG_LEVEL: process.env.LOG_LEVEL || 'debug',

@@ -4,6 +4,9 @@
   "description": "Production-grade tenant management system backend",
   "main": "src/index.js",
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "start": "node src/index.js",
     "dev": "nodemon src/index.js",
@@ -11,7 +14,10 @@
     "migrate:notifications": "node scripts/backfill_notifications.js",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",
     "lint": "eslint src/",
-    "format": "prettier --write src/"
+    "format": "prettier --write src/",
+    "test:file": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage=false",
+    "test:unit": "node scripts/runUnitTests.js",
+    "test:integration": "node scripts/runIntegrationTests.js"
   },
   "keywords": [
     "mern",
@@ -56,6 +62,9 @@
     "jest": "^29.7.0",
     "nodemon": "^3.0.1",
     "prettier": "^3.0.0"
+  },
+  "overrides": {
+    "proxy-addr": "2.0.8"
   },
   "jest": {
     "testEnvironment": "node",

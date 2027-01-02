@@ -549,10 +549,19 @@ export class SanctionScreeningService {
   /**
    * Daily continuous monitoring background sweep
    */
-  async runContinuousMonitoring() {
+  async runContinuousMonitoring(options = {}) {
     if (_isSanctionMonitoringRunning) {
       logger.info('[SanctionScreeningService] Continuous monitoring sweep already running. Skipping.');
       return { status: 'SKIPPED_ALREADY_RUNNING' };
+    }
+
+    const shouldHalt = () => Boolean(
+      options?.abortSignal?.aborted || (typeof options?.isShuttingDown === 'function' ? options.isShuttingDown() : options?.isShuttingDown)
+    );
+
+    if (shouldHalt()) {
+      logger.warn('[SanctionScreeningService] Continuous monitoring sweep skipped before starting due to abort signal or shutdown.');
+      return { status: 'SKIPPED_ABORTED' };
     }
 
     _isSanctionMonitoringRunning = true;
@@ -574,6 +583,11 @@ export class SanctionScreeningService {
 
       const batchSize = 50;
       for (let i = 0; i < eligibleVerifications.length; i += batchSize) {
+        if (shouldHalt()) {
+          logger.warn('[SanctionScreeningService] Continuous monitoring sweep halted at batch boundary due to abort signal or shutdown.');
+          break;
+        }
+
         const batch = eligibleVerifications.slice(i, i + batchSize);
 
         // Batch failure isolation: process each entity in its own try/catch
@@ -619,8 +633,24 @@ export class SanctionScreeningService {
 
   /**
    * Metadata retention purge (purges matches & attempts; excludes reviewHistory)
+   * Supports cooperative cancellation via options.abortSignal and options.isShuttingDown.
+   *
+   * @param {object} [options={}]
+   * @param {AbortSignal} [options.abortSignal]
+   * @param {Function|boolean} [options.isShuttingDown]
+   * @returns {Promise<{ purgedCount: number, aborted: boolean }>}
    */
-  async purgeExpiredSanctionMetadata() {
+  async purgeExpiredSanctionMetadata(options = {}) {
+    const { abortSignal, isShuttingDown } = options;
+    const shouldHalt = () => Boolean(
+      abortSignal?.aborted || (typeof isShuttingDown === 'function' ? isShuttingDown() : isShuttingDown)
+    );
+
+    if (shouldHalt()) {
+      logger.warn('[SanctionScreeningService] Purge expired sanction metadata skipped before starting due to abort signal or shutdown.');
+      return { purgedCount: 0, aborted: true };
+    }
+
     const now = new Date();
     const expiredVerifications = await Verification.find({
       'sanctionScreening.metadataRetentionExpiresAt': { $lte: now },
@@ -628,7 +658,14 @@ export class SanctionScreeningService {
     });
 
     let purgedCount = 0;
+    let haltedEarly = false;
     for (const verification of expiredVerifications) {
+      if (shouldHalt()) {
+        logger.warn(`[SanctionScreeningService] Purge expired sanction metadata halted at record boundary (${purgedCount}/${expiredVerifications.length}) due to abort signal or shutdown.`);
+        haltedEarly = true;
+        break;
+      }
+
       verification.sanctionScreening.matches = [];
       verification.sanctionScreening.attempts = [];
       verification.sanctionScreening.metadataRetentionExpiresAt = null;
@@ -644,8 +681,8 @@ export class SanctionScreeningService {
       });
     }
 
-    logger.info(`[SanctionScreeningService] Purged expired sanction metadata for ${purgedCount} verifications`);
-    return { purgedCount };
+    logger.info(`[SanctionScreeningService] Purged expired sanction metadata for ${purgedCount} verifications${haltedEarly ? ' (halted early)' : ''}`);
+    return { purgedCount, aborted: haltedEarly };
   }
 
   getMonitoringMetrics() {

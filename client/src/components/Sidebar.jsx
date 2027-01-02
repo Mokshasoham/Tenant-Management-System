@@ -3,11 +3,12 @@ import { Link, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import useAuthStore from '../context/authStore';
 import { useTheme } from '../context/ThemeContext';
-import { useLanguage, SUPPORTED_LANGUAGES } from '../context/LanguageContext';
+import { useLanguage } from '../context/LanguageContext';
+import SidebarLanguagePicker from './SidebarLanguagePicker';
 import {
   LayoutDashboard, Users, FileText, CreditCard, X,
   Building2, Wrench, UserCog, MessageSquare, Home, LogOut, BarChart2, Wallet, Compass,
-  Bookmark, Scale, Settings, Sun, Moon, Languages, Receipt, Bell, UserCheck, Calendar, ShieldCheck,
+  Bookmark, Scale, Settings, Sun, Moon, Receipt, Bell, UserCheck, Calendar, ShieldCheck,
   PanelLeftClose, PanelLeftOpen, Sparkles, Handshake
 } from 'lucide-react';
 import { cn } from '../utils/cn';
@@ -16,6 +17,7 @@ const ROLE_CONFIG = {
   admin: {
     label: 'Admin',
     sublabel: 'System Command Center',
+    sublabelKey: 'nav.sublabelAdmin',
     gradient: 'from-violet-600 via-purple-600 to-indigo-600',
     glowColor: 'rgba(124, 58, 237, 0.4)',
     activeBorder: 'border-violet-400/50',
@@ -32,6 +34,7 @@ const ROLE_CONFIG = {
   manager: {
     label: 'Manager',
     sublabel: 'Property Operations',
+    sublabelKey: 'nav.sublabelManager',
     gradient: 'from-blue-500 via-cyan-500 to-sky-600',
     glowColor: 'rgba(59, 130, 246, 0.4)',
     activeBorder: 'border-blue-400/50',
@@ -48,6 +51,7 @@ const ROLE_CONFIG = {
   tenant: {
     label: 'Tenant',
     sublabel: 'Resident Portal',
+    sublabelKey: 'nav.sublabelTenant',
     gradient: 'from-emerald-500 via-teal-500 to-green-600',
     glowColor: 'rgba(16, 185, 129, 0.4)',
     activeBorder: 'border-emerald-400/50',
@@ -64,6 +68,7 @@ const ROLE_CONFIG = {
   technician: {
     label: 'Technician',
     sublabel: 'Field Workspace',
+    sublabelKey: 'nav.sublabelTechnician',
     gradient: 'from-cyan-500 via-teal-500 to-sky-600',
     glowColor: 'rgba(6, 182, 212, 0.4)',
     activeBorder: 'border-cyan-400/50',
@@ -121,8 +126,8 @@ export default function Sidebar({ isOpen, setIsOpen }) {
   const user = useAuthStore((state) => state.user);
   const logout = useAuthStore((state) => state.logout);
   const { theme: colorTheme, toggleTheme } = useTheme();
-  const { language, setLanguage, t } = useLanguage();
-  const [showLangPicker, setShowLangPicker] = React.useState(false);
+  const { t } = useLanguage();
+
 
   // Local Two-Finger Trackpad & Touch Swipe Gesture Handlers (Scoped Strictly to Sidebar Element)
   const swipeLockRef = React.useRef(false);
@@ -305,8 +310,8 @@ export default function Sidebar({ isOpen, setIsOpen }) {
               }}
               role={!isOpen ? "button" : undefined}
               tabIndex={!isOpen ? 0 : undefined}
-              aria-label={!isOpen ? "Open sidebar" : undefined}
-              title={!isOpen ? "Open sidebar" : undefined}
+              aria-label={!isOpen ? t('nav.openSidebar', 'Open sidebar') : undefined}
+              title={!isOpen ? t('nav.openSidebar', 'Open sidebar') : undefined}
               onKeyDown={(e) => {
                 if (!isOpen && (e.key === 'Enter' || e.key === ' ')) {
                   e.preventDefault();
@@ -340,7 +345,7 @@ export default function Sidebar({ isOpen, setIsOpen }) {
 
             <div className={cn("transition-opacity duration-200", isOpen ? "opacity-100 block" : "opacity-0 hidden")}>
               <h2 className="text-lg font-black text-foreground tracking-tight leading-none">TMS</h2>
-              <p className="text-[10px] text-muted-foreground font-semibold uppercase tracking-widest">{theme.sublabel}</p>
+              <p className="text-[10px] text-muted-foreground font-semibold uppercase tracking-widest">{t(theme.sublabelKey, theme.sublabel)}</p>
             </div>
           </div>
 
@@ -349,8 +354,8 @@ export default function Sidebar({ isOpen, setIsOpen }) {
             <button
               type="button"
               onClick={() => setIsOpen(false)}
-              aria-label="Collapse sidebar"
-              title="Collapse sidebar"
+              aria-label={t('nav.collapseSidebar', 'Collapse sidebar')}
+              title={t('nav.collapseSidebar', 'Collapse sidebar')}
               className="hidden lg:flex p-2 rounded-xl text-muted-foreground/70 hover:text-foreground hover:bg-muted/80 border border-transparent hover:border-border/60 transition-all duration-200 items-center justify-center cursor-pointer group/toggle focus:outline-none focus:ring-2 focus:ring-primary/40"
             >
               <PanelLeftClose className="w-4 h-4 transition-transform group-hover/toggle:scale-110" />
@@ -361,8 +366,8 @@ export default function Sidebar({ isOpen, setIsOpen }) {
           <button
             type="button"
             onClick={() => setIsOpen(false)}
-            aria-label="Close sidebar"
-            title="Close sidebar"
+            aria-label={t('nav.closeSidebar', 'Close sidebar')}
+            title={t('nav.closeSidebar', 'Close sidebar')}
             className="lg:hidden p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-all"
           >
             <X className="w-4 h-4" />
@@ -377,7 +382,7 @@ export default function Sidebar({ isOpen, setIsOpen }) {
           >
             <span className="text-base flex-shrink-0">{theme.roleIcon}</span>
             <div className={cn("flex-1 min-w-0 transition-opacity duration-200", isOpen ? "opacity-100 block" : "opacity-0 hidden")}>
-              <p className={cn('text-xs font-black uppercase tracking-wider', theme.activeText)}>{theme.label}</p>
+              <p className={cn('text-xs font-black uppercase tracking-wider', theme.activeText)}>{t(`auth.role${theme.label}`, theme.label)}</p>
               <p className="text-[10px] text-muted-foreground truncate">{user?.firstName} {user?.lastName}</p>
             </div>
             {/* Live indicator */}
@@ -393,7 +398,7 @@ export default function Sidebar({ isOpen, setIsOpen }) {
         {/* ───── NAV (flex-1 + min-h-0 = fills middle, scrolls if needed) ───── */}
         <nav className="relative flex-1 min-h-0 overflow-y-auto px-3 pb-2">
           <p className={cn("text-[9px] font-black uppercase tracking-[0.25em] text-muted-foreground/50 px-3 mb-3 mt-1 transition-opacity", !isOpen && "opacity-0 hidden")}>
-            Navigation
+            {t('nav.navigation', 'Navigation')}
           </p>
           <div className="space-y-0.5">
             {navItems.map((item, index) => {
@@ -460,55 +465,14 @@ export default function Sidebar({ isOpen, setIsOpen }) {
                 color: colorTheme === 'dark' ? '#60a5fa' : '#2563eb',
                 border: colorTheme === 'dark' ? '1px solid rgba(255,255,255,0.08)' : '1px solid rgba(0,0,0,0.05)',
               }}
-              title={colorTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              title={colorTheme === 'dark' ? t('settings.light', 'Switch to Light Mode') : t('settings.dark', 'Switch to Dark Mode')}
             >
               {colorTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-              {isOpen && (colorTheme === 'dark' ? 'Light' : 'Dark')}
+              {isOpen && (colorTheme === 'dark' ? t('common.light', 'Light') : t('common.dark', 'Dark'))}
             </motion.button>
 
             {/* Language picker */}
-            <div className={cn("relative", !isOpen && "w-full")}>
-              <motion.button
-                whileTap={{ scale: 0.92 }}
-                onClick={() => setShowLangPicker(v => !v)}
-                className={cn("flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all", !isOpen && "w-full justify-center py-2.5")}
-                style={{
-                  background: colorTheme === 'dark' ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.04)',
-                  border: colorTheme === 'dark' ? '1px solid rgba(255,255,255,0.08)' : '1px solid rgba(0,0,0,0.05)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                <Languages className="w-4 h-4" />
-                {isOpen && <span className="uppercase">{language}</span>}
-              </motion.button>
-              <AnimatePresence>
-                {showLangPicker && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 8, scale: 0.95 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 8, scale: 0.95 }}
-                    className={cn("absolute bottom-full mb-2 right-0 rounded-xl overflow-hidden shadow-2xl z-50 transition-colors", !isOpen && "left-0 right-auto")}
-                    style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', minWidth: '120px' }}
-                  >
-                    {SUPPORTED_LANGUAGES.map(({ code, name, nativeName, flag }) => (
-                      <button
-                        key={code}
-                        onClick={() => { setLanguage(code); setShowLangPicker(false); }}
-                        className="w-full text-left px-4 py-2.5 text-xs font-bold transition-all hover:bg-white/10"
-                        style={{
-                          color: code === language ? 'var(--primary)' : 'var(--text-secondary)',
-                          background: code === language ? 'rgba(var(--primary), 0.1)' : 'transparent',
-                          display: 'flex', alignItems: 'center', gap: 8,
-                        }}
-                      >
-                        <span>{flag}</span>
-                        <span>{nativeName || name}</span>
-                      </button>
-                    ))}
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
+            <SidebarLanguagePicker isOpen={isOpen} colorTheme={colorTheme} effectiveRole={effectiveRole} />
           </div>
 
           {/* Logout */}
@@ -517,7 +481,7 @@ export default function Sidebar({ isOpen, setIsOpen }) {
             className={cn("w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-muted-foreground hover:text-red-500 hover:bg-red-500/10 transition-all group", !isOpen && "justify-center px-1.5")}
           >
             <LogOut className="w-[18px] h-[18px] group-hover:translate-x-0.5 transition-transform" />
-            <span className={cn("font-semibold text-sm transition-opacity duration-200", !isOpen && "w-0 opacity-0 hidden")}>{t('nav.logout') || 'Sign Out'}</span>
+            <span className={cn("font-semibold text-sm transition-opacity duration-200", !isOpen && "w-0 opacity-0 hidden")}>{t('nav.logout', 'Sign Out')}</span>
           </button>
           <p className={cn("text-[9px] text-muted-foreground/30 font-bold uppercase tracking-widest px-3 mt-2", !isOpen && "hidden")}>
             TMS Platform v2.0

@@ -13,6 +13,18 @@ export class PaymentReportService {
     const builder = new ReportResponseBuilder('payment');
     let queryFilter = {};
 
+    if (role === 'tenant' || role === 'technician') {
+      builder
+        .setSummary({ totalPayments: 0, paidPayments: 0, overduePayments: 0, pendingPayments: 0, collectionRate: 0 })
+        .addKPI('payment_collection_rate', 'Collection Rate', 0, '%', 'neutral')
+        .addKPI('paid_payments_count', 'Paid Transactions', 0, '', 'positive')
+        .addKPI('overdue_payments_count', 'Overdue Payments', 0, '', 'neutral')
+        .addChart('bar', 'Revenue by Payment Method', [], { x: 'method', y: 'totalAmount' })
+        .setTable(['Payment ID', 'Amount (₹)', 'Method', 'Status', 'Date'], [])
+        .setMeta({ filters });
+      return builder.build();
+    }
+
     if (role === 'manager' && userId) {
       const propIds = await getManagerPropertyIds(userId);
       if (propIds.length === 0) {
@@ -26,7 +38,24 @@ export class PaymentReportService {
           .setMeta({ filters });
         return builder.build();
       }
-      queryFilter.property = { $in: propIds };
+      if (filters.propertyId) {
+        if (!propIds.map(String).includes(String(filters.propertyId))) {
+          builder
+            .setSummary({ totalPayments: 0, paidPayments: 0, overduePayments: 0, pendingPayments: 0, collectionRate: 0 })
+            .addKPI('payment_collection_rate', 'Collection Rate', 0, '%', 'neutral')
+            .addKPI('paid_payments_count', 'Paid Transactions', 0, '', 'positive')
+            .addKPI('overdue_payments_count', 'Overdue Payments', 0, '', 'neutral')
+            .addChart('bar', 'Revenue by Payment Method', [], { x: 'method', y: 'totalAmount' })
+            .setTable(['Payment ID', 'Amount (₹)', 'Method', 'Status', 'Date'], [])
+            .setMeta({ filters });
+          return builder.build();
+        }
+        queryFilter.property = filters.propertyId;
+      } else {
+        queryFilter.property = { $in: propIds };
+      }
+    } else if (filters.propertyId) {
+      queryFilter.property = filters.propertyId;
     }
 
     const matchPaid = { ...queryFilter, status: 'paid' };

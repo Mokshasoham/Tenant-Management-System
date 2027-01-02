@@ -12,6 +12,8 @@ import {
 import { cn } from '../utils/cn';
 import { getDisplayStatus, resolveMediaUrl, DEFAULT_PLACEHOLDER_SVG } from '../utils/propertyHelper';
 import { useTheme } from '../context/ThemeContext';
+import { useLanguage } from '../context/LanguageContext';
+import { getLocalizedStatus } from '../utils/statusLocalization';
 import PropertyModal from '../components/PropertyModal';
 import PropertyTypeSelectorModal from '../components/property/PropertyTypeSelectorModal';
 import ManagerPropertyLimitModal from '../components/subscription/ManagerPropertyLimitModal';
@@ -47,6 +49,7 @@ const VIEW_PROPERTY_LETTERS = ['V', 'i', 'e', 'w', '\u00A0', 'P', 'r', 'o', 'p',
 
 // ── Property Card Component ──
 function ManagerPropertyCard({ p, index, onEdit, onDelete, onView, theme }) {
+  const { t } = useLanguage();
   const color = TYPE_COLORS[p.type] || '#10b981';
   const displayStatus = getDisplayStatus(p);
 
@@ -178,7 +181,7 @@ function ManagerPropertyCard({ p, index, onEdit, onDelete, onView, theme }) {
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center bg-slate-900 text-slate-400 gap-2 p-6">
             <Building2 className="w-10 h-10 opacity-30 text-slate-400" />
-            <span className="text-[9px] font-black uppercase tracking-widest text-slate-500">Media Not Available</span>
+            <span className="text-[9px] font-black uppercase tracking-widest text-slate-500">{t('properties.mediaNotAvailable', 'Media Not Available')}</span>
           </div>
         )}
 
@@ -219,17 +222,17 @@ function ManagerPropertyCard({ p, index, onEdit, onDelete, onView, theme }) {
                 displayStatus === 'Under Maintenance' ? "bg-amber-500/90 border-amber-400/30 text-white" :
                 "bg-amber-600/90 border-amber-500/30 text-white"
               )}>
-                {displayStatus}
+                {getLocalizedStatus(displayStatus, t, 'property')}
               </span>
             )}
             {videoUrls.length > 0 && (
               <span className="px-2 py-0.5 bg-black/60 text-emerald-400 text-[8px] font-black rounded-full shadow-lg backdrop-blur-md border border-white/15">
-                ▶ {videoUrls.length === 1 ? 'Video' : `${videoUrls.length} Videos`}
+                ▶ {videoUrls.length === 1 ? t('properties.video', 'Video') : t('properties.videosCount', '{{count}} Videos', { count: videoUrls.length })}
               </span>
             )}
             {p.virtualTourUrl && (
               <span className="px-2 py-0.5 bg-cyan-500/90 text-white text-[8px] font-black rounded-full shadow-lg backdrop-blur-md border border-white/20">
-                360° Tour
+                360° {t('properties.tour', 'Tour')}
               </span>
             )}
           </div>
@@ -269,7 +272,7 @@ function ManagerPropertyCard({ p, index, onEdit, onDelete, onView, theme }) {
                   className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold hover:bg-muted transition-colors text-left"
                 >
                   <Eye className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>View Details</span>
+                  <span>{t('dashboard.viewDetails', 'View Details')}</span>
                 </button>
                 <button
                   type="button"
@@ -281,7 +284,7 @@ function ManagerPropertyCard({ p, index, onEdit, onDelete, onView, theme }) {
                   className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold hover:bg-muted transition-colors text-left"
                 >
                   <Edit2 className="w-3.5 h-3.5 text-blue-500" />
-                  <span>Edit Property</span>
+                  <span>{t('properties.editProperty', 'Edit Property')}</span>
                 </button>
                 <div className="h-px bg-border/60 my-1" />
                 <button
@@ -294,7 +297,7 @@ function ManagerPropertyCard({ p, index, onEdit, onDelete, onView, theme }) {
                   className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold hover:bg-rose-500/10 text-rose-500 transition-colors text-left"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete Property</span>
+                  <span>{t('properties.deleteProperty', 'Delete Property')}</span>
                 </button>
               </motion.div>
             )}
@@ -303,11 +306,11 @@ function ManagerPropertyCard({ p, index, onEdit, onDelete, onView, theme }) {
       </div>
 
       {/* ── Card Body ── */}
-      <div className="p-5 sm:p-6 space-y-4 flex-1 flex flex-col justify-between">
+      <div className="p-4 sm:p-6 space-y-3.5 sm:space-y-4 flex-1 flex flex-col justify-between">
         <div className="space-y-2.5">
           <div>
             <h3
-              className="text-xl font-bold text-foreground truncate group-hover:text-emerald-500 transition-colors duration-200"
+              className="text-base sm:text-lg md:text-xl font-bold text-foreground line-clamp-2 break-words leading-snug group-hover:text-emerald-500 transition-colors duration-200"
               title={p.name}
             >
               {p.name}
@@ -322,16 +325,16 @@ function ManagerPropertyCard({ p, index, onEdit, onDelete, onView, theme }) {
           <div className="flex items-center gap-2 pt-1 flex-wrap">
             <div className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-muted/60 border border-border/50 text-[11px] font-bold text-muted-foreground">
               <Bed className="w-3.5 h-3.5 text-emerald-500" />
-              <span>{p.bedrooms || 0} Beds</span>
+              <span>{t('properties.beds', '{{count}} Beds', { count: p.bedrooms || 0 })}</span>
             </div>
             <div className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-muted/60 border border-border/50 text-[11px] font-bold text-muted-foreground">
               <Bath className="w-3.5 h-3.5 text-teal-500" />
-              <span>{p.bathrooms || 0} Baths</span>
+              <span>{t('properties.baths', '{{count}} Baths', { count: p.bathrooms || 0 })}</span>
             </div>
             {p.squareFeet ? (
               <div className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-muted/60 border border-border/50 text-[11px] font-bold text-muted-foreground">
                 <Square className="w-3.5 h-3.5 text-amber-500" />
-                <span>{p.squareFeet} sqft</span>
+                <span>{t('properties.sqft', '{{count}} sqft', { count: p.squareFeet })}</span>
               </div>
             ) : null}
           </div>
@@ -342,11 +345,11 @@ function ManagerPropertyCard({ p, index, onEdit, onDelete, onView, theme }) {
           {/* Rent & Manager */}
           <div className="min-w-0 pr-1">
             <p className="text-[9px] font-black text-muted-foreground/60 uppercase tracking-widest leading-none mb-0.5">
-              Monthly Rent
+              {t('properties.monthlyRent', 'Monthly Rent')}
             </p>
             <p className="text-xl font-black text-foreground tracking-tight truncate">
               ₹{(p.rentAmount || 0).toLocaleString('en-IN')}
-              <span className="text-[10px] font-bold text-muted-foreground/50 ml-0.5">/mo</span>
+              <span className="text-[10px] font-bold text-muted-foreground/50 ml-0.5">{t('properties.perMonth', '/mo')}</span>
             </p>
           </div>
 
@@ -436,6 +439,8 @@ function ManagerPropertyCard({ p, index, onEdit, onDelete, onView, theme }) {
 export default function PropertiesPage() {
   const navigate = useNavigate();
   const { theme } = useTheme();
+  const { t } = useLanguage();
+  const [error, setError] = useState(null);
 
   const [properties, setProperties] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -486,6 +491,7 @@ export default function PropertiesPage() {
   const fetchProperties = useCallback(async () => {
     try {
       setLoading(true);
+      setError(null);
       const res = await propertyService.getAllProperties({
         page,
         limit: LIMIT,
@@ -499,6 +505,7 @@ export default function PropertiesPage() {
       setTotal(res.data?.pagination?.total || res.pagination?.total || (Array.isArray(data) ? data.length : 0));
     } catch (e) {
       console.error('[PropertiesPage] Failed to fetch properties:', e);
+      setError(e?.response?.data?.message || e?.message || 'Failed to fetch properties from server');
     } finally {
       setLoading(false);
     }
@@ -510,7 +517,7 @@ export default function PropertiesPage() {
 
   const handleDelete = async (id, e) => {
     if (e) e.stopPropagation();
-    if (!window.confirm('Are you sure you want to delete this property? This action cannot be undone.')) return;
+    if (!window.confirm(t('properties.confirmDelete', 'Are you sure you want to delete this property? This action cannot be undone.'))) return;
     try {
       await propertyService.deleteProperty(id);
       fetchProperties();
@@ -555,17 +562,17 @@ export default function PropertiesPage() {
           <div>
             <div className="flex items-center gap-2 mb-0.5">
               <span className="text-[10px] font-black uppercase tracking-[0.25em] text-emerald-500">
-                Property Portfolio
+                {t('properties.portfolio', 'Property Portfolio')}
               </span>
               <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-[10px] font-black">
-                {totalCount} Units
+                {t('properties.unitsCount', '{{count}} Units', { count: totalCount })}
               </span>
             </div>
             <h1 className="text-3xl sm:text-4xl font-black text-foreground tracking-tight">
-              Properties
+              {t('properties.title', 'Properties')}
             </h1>
             <p className="text-xs text-muted-foreground font-medium mt-0.5">
-              Manage your real-estate portfolio, listings and tenant availability
+              {t('properties.subtitle', 'Manage your real-estate portfolio, listings and tenant availability')}
             </p>
           </div>
         </div>
@@ -576,7 +583,7 @@ export default function PropertiesPage() {
           className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-500 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-sm transition-all shadow-xl shadow-emerald-500/20 active:scale-95 cursor-pointer self-start sm:self-auto group"
         >
           <Plus className="w-4 h-4 group-hover:rotate-90 transition-transform duration-300" />
-          <span>Add Property</span>
+          <span>{t('properties.addProperty', 'Add Property')}</span>
         </button>
       </motion.div>
 
@@ -584,33 +591,33 @@ export default function PropertiesPage() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {[
           {
-            label: 'Total Properties',
+            label: t('properties.totalProperties', 'Total Properties'),
             value: String(totalCount).padStart(2, '0'),
-            desc: 'Portfolio units',
+            desc: t('properties.portfolioUnits', 'Portfolio units'),
             icon: Building2,
             color: 'text-emerald-500',
             bg: 'bg-emerald-500/10 border-emerald-500/20',
           },
           {
-            label: 'Available Now',
+            label: t('properties.availableNow', 'Available Now'),
             value: String(availableCount).padStart(2, '0'),
-            desc: 'Ready for lease',
+            desc: t('properties.readyForLease', 'Ready for lease'),
             icon: CheckCircle2,
             color: 'text-teal-500',
             bg: 'bg-teal-500/10 border-teal-500/20',
           },
           {
-            label: 'Upcoming / Leased',
+            label: t('properties.upcomingOrLeased', 'Upcoming / Leased'),
             value: String(upcomingOrOccupiedCount).padStart(2, '0'),
-            desc: 'Active tenancies',
+            desc: t('properties.activeTenancies', 'Active tenancies'),
             icon: Users,
             color: 'text-indigo-500',
             bg: 'bg-indigo-500/10 border-indigo-500/20',
           },
           {
-            label: 'Monthly Portfolio Value',
+            label: t('properties.monthlyPortfolioValue', 'Monthly Portfolio Value'),
             value: `₹${totalPortfolioValue.toLocaleString('en-IN')}`,
-            desc: 'Total rent roll',
+            desc: t('properties.totalRentRoll', 'Total rent roll'),
             icon: IndianRupee,
             color: 'text-emerald-500',
             bg: 'bg-emerald-500/10 border-emerald-500/20',
@@ -664,7 +671,7 @@ export default function PropertiesPage() {
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="Search by name, address, or city..."
+              placeholder={t('properties.searchPlaceholder', 'Search by name, address, or city...')}
               className="w-full pl-10 pr-9 py-2.5 rounded-2xl bg-muted/60 border border-border text-foreground text-xs font-semibold placeholder-muted-foreground/40 focus:outline-none focus:border-emerald-500/50 focus:bg-muted transition-all"
             />
             {search && (
@@ -694,13 +701,13 @@ export default function PropertiesPage() {
               backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")`
             }}
           >
-            <option value="" className="bg-card">All Types</option>
-            <option value="apartment" className="bg-card">Apartment</option>
-            <option value="house" className="bg-card">House</option>
-            <option value="commercial" className="bg-card">Commercial</option>
-            <option value="villa" className="bg-card">Villa</option>
-            <option value="studio" className="bg-card">Studio</option>
-            <option value="land" className="bg-card">Land</option>
+            <option value="" className="bg-card">{t('properties.allTypes', 'All Types')}</option>
+            <option value="apartment" className="bg-card">{t('properties.apartment', 'Apartment')}</option>
+            <option value="house" className="bg-card">{t('properties.house', 'House')}</option>
+            <option value="commercial" className="bg-card">{t('properties.commercial', 'Commercial')}</option>
+            <option value="villa" className="bg-card">{t('properties.villa', 'Villa')}</option>
+            <option value="studio" className="bg-card">{t('properties.studio', 'Studio')}</option>
+            <option value="land" className="bg-card">{t('properties.land', 'Land')}</option>
           </select>
 
           {/* Status Filter */}
@@ -716,11 +723,11 @@ export default function PropertiesPage() {
               backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")`
             }}
           >
-            <option value="" className="bg-card">All Statuses</option>
-            <option value="available" className="bg-card">Available</option>
-            <option value="occupied" className="bg-card">Occupied</option>
-            <option value="maintenance" className="bg-card">Maintenance</option>
-            <option value="rented" className="bg-card">Rented</option>
+            <option value="" className="bg-card">{t('properties.allStatuses', 'All Statuses')}</option>
+            <option value="available" className="bg-card">{t('properties.statusAvailable', 'Available')}</option>
+            <option value="occupied" className="bg-card">{t('properties.statusOccupied', 'Occupied')}</option>
+            <option value="maintenance" className="bg-card">{t('properties.statusMaintenance', 'Maintenance')}</option>
+            <option value="rented" className="bg-card">{t('properties.statusRented', 'Rented')}</option>
           </select>
 
           {/* Sort By */}
@@ -736,18 +743,18 @@ export default function PropertiesPage() {
               backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")`
             }}
           >
-            <option value="newest" className="bg-card">Newest First</option>
-            <option value="oldest" className="bg-card">Oldest First</option>
-            <option value="price_asc" className="bg-card">Rent: Low → High</option>
-            <option value="price_desc" className="bg-card">Rent: High → Low</option>
-            <option value="name_asc" className="bg-card">Name: A → Z</option>
+            <option value="newest" className="bg-card">{t('properties.sortNewest', 'Newest First')}</option>
+            <option value="oldest" className="bg-card">{t('properties.sortOldest', 'Oldest First')}</option>
+            <option value="price_asc" className="bg-card">{t('properties.sortRentAsc', 'Rent: Low → High')}</option>
+            <option value="price_desc" className="bg-card">{t('properties.sortRentDesc', 'Rent: High → Low')}</option>
+            <option value="name_asc" className="bg-card">{t('properties.sortNameAsc', 'Name: A → Z')}</option>
           </select>
         </div>
 
         {/* Results Count Badge */}
         <div className="flex items-center justify-between md:justify-end gap-2 pt-2 md:pt-0 border-t md:border-t-0 border-border/60">
           <span className="text-[11px] font-bold text-muted-foreground/60">
-            Showing <span className="text-foreground font-black">{properties.length}</span> of <span className="text-foreground font-black">{totalCount}</span> properties
+            {t('properties.showingResults', 'Showing {{count}} of {{total}} properties', { count: properties.length, total: totalCount })}
           </span>
           {(search || typeFilter || statusFilter || sortBy !== 'newest') && (
             <button
@@ -760,11 +767,37 @@ export default function PropertiesPage() {
               }}
               className="text-[10px] font-black uppercase tracking-wider text-emerald-500 hover:text-emerald-400 transition-colors flex items-center gap-1"
             >
-              <RefreshCw className="w-3 h-3" /> Reset
+              <RefreshCw className="w-3 h-3" /> {t('common.reset', 'Reset')}
             </button>
           )}
         </div>
       </motion.div>
+
+      {/* ── Error Banner State ── */}
+      {error && !loading && (
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="p-5 rounded-3xl bg-destructive/10 border border-destructive/20 flex flex-col sm:flex-row items-center justify-between gap-4"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-destructive/20 text-destructive flex items-center justify-center flex-shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-bold text-foreground">{t('properties.fetchErrorTitle', 'Unable to load properties')}</h4>
+              <p className="text-xs text-muted-foreground mt-0.5">{error}</p>
+            </div>
+          </div>
+          <button
+            onClick={fetchProperties}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-destructive text-destructive-foreground text-xs font-bold hover:opacity-90 transition-all cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{t('common.retry', 'Retry')}</span>
+          </button>
+        </motion.div>
+      )}
 
       {/* ── Cards Grid ── */}
       {loading ? (
@@ -798,11 +831,15 @@ export default function PropertiesPage() {
             <Building2 className="w-8 h-8" />
           </div>
           <div>
-            <h3 className="text-lg font-black text-foreground">No properties found</h3>
+            <h3 className="text-lg font-black text-foreground">
+              {search || typeFilter || statusFilter
+                ? t('properties.noMatchingProperties', 'No matching properties found')
+                : t('properties.noPropertiesYet', 'No properties found')}
+            </h3>
             <p className="text-xs text-muted-foreground mt-1 max-w-xs mx-auto leading-relaxed">
               {search || typeFilter || statusFilter
-                ? "Try adjusting your search terms or clearing your filters."
-                : "Start building your portfolio by adding your first property."}
+                ? t('properties.adjustFiltersDesc', 'Try adjusting your search terms or clearing your filters.')
+                : t('properties.emptyPortfolioDesc', 'Start building your portfolio by adding your first property.')}
             </p>
           </div>
           <button
@@ -816,9 +853,9 @@ export default function PropertiesPage() {
                 handleAddPropertyClick();
               }
             }}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wider transition-all shadow-lg shadow-emerald-500/20"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wider transition-all shadow-lg shadow-emerald-500/20 cursor-pointer"
           >
-            {search || typeFilter || statusFilter ? 'Clear Filters' : <><Plus className="w-4 h-4" /> Add Property</>}
+            {search || typeFilter || statusFilter ? t('properties.clearFilters', 'Clear Filters') : <><Plus className="w-4 h-4" /> {t('properties.addProperty', 'Add Property')}</>}
           </button>
         </motion.div>
       ) : (
@@ -842,7 +879,11 @@ export default function PropertiesPage() {
       {total > LIMIT && (
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-4 border-t border-border/60">
           <p className="text-xs text-muted-foreground font-medium">
-            Showing <span className="font-bold text-foreground">{Math.min((page - 1) * LIMIT + 1, total)}</span>–<span className="font-bold text-foreground">{Math.min(page * LIMIT, total)}</span> of <span className="font-bold text-foreground">{total}</span>
+            {t('properties.paginationRange', 'Showing {{start}}–{{end}} of {{total}}', {
+              start: Math.min((page - 1) * LIMIT + 1, total),
+              end: Math.min(page * LIMIT, total),
+              total
+            })}
           </p>
           <div className="flex items-center gap-2">
             <button
@@ -850,17 +891,17 @@ export default function PropertiesPage() {
               onClick={() => setPage(p => p - 1)}
               className="px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-25 border border-border transition-all cursor-pointer disabled:cursor-not-allowed"
             >
-              ← Prev
+              ← {t('common.prev', 'Prev')}
             </button>
             <span className="px-3 py-1 text-xs font-black text-foreground">
-              Page {page} of {Math.ceil(total / LIMIT)}
+              {t('common.pageOf', 'Page {{current}} of {{total}}', { current: page, total: Math.ceil(total / LIMIT) })}
             </span>
             <button
               disabled={page * LIMIT >= total}
               onClick={() => setPage(p => p + 1)}
               className="px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-25 border border-border transition-all cursor-pointer disabled:cursor-not-allowed"
             >
-              Next →
+              {t('common.next', 'Next')} →
             </button>
           </div>
         </div>
@@ -884,14 +925,20 @@ export default function PropertiesPage() {
             property={modal === 'edit' ? selected : null}
             initialType={modal === 'edit' ? selected?.type : selectedType}
             onChangeType={() => {
+              const pacContainers = document.querySelectorAll('.pac-container');
+              pacContainers.forEach(el => { el.style.display = 'none'; el.remove(); });
               setModal(null);
               setShowTypeSelectorModal(true);
             }}
             onClose={() => {
+              const pacContainers = document.querySelectorAll('.pac-container');
+              pacContainers.forEach(el => { el.style.display = 'none'; el.remove(); });
               setModal(null);
               setSelected(null);
             }}
             onSave={() => {
+              const pacContainers = document.querySelectorAll('.pac-container');
+              pacContainers.forEach(el => { el.style.display = 'none'; el.remove(); });
               setModal(null);
               setSelected(null);
               fetchProperties();

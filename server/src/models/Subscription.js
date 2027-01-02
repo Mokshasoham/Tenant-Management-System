@@ -63,6 +63,12 @@ const subscriptionSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    pendingOrderId: {
+      type: String,
+      index: true,
+    },
+    pendingPlanId: String,
+    pendingBillingCycle: String,
     razorpayOrderId: String,
     razorpayPaymentId: String,
     razorpaySignature: String,

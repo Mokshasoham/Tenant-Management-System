@@ -110,7 +110,7 @@ export default function TenantCompactCard({
             {/* Property Information */}
             <div className="flex-1 min-w-0 flex flex-col justify-between">
                 <div>
-                    <p className="font-black text-sm text-foreground truncate group-hover:text-primary transition-colors">
+                    <p className="font-black text-xs sm:text-sm text-foreground line-clamp-2 break-words leading-tight group-hover:text-primary transition-colors">
                         {p.name}
                     </p>
                     <p className="text-[10px] text-muted-foreground/70 truncate my-0.5 font-medium">

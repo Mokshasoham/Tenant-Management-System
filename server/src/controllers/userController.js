@@ -2,10 +2,45 @@ import mongoose from 'mongoose';
 import User from '../models/User.js';
 import Property from '../models/Property.js';
 import Maintenance from '../models/Maintenance.js';
+import Tenant from '../models/Tenant.js';
+import Lease from '../models/Lease.js';
+import { getManagerPropertyIds } from '../utils/managerHelper.js';
 import { AppError, asyncHandler } from '../utils/errorHandling.js';
+import { normalizePagination, escapeRegex } from '../utils/paginationHelper.js';
 import { hashPassword } from '../utils/password.js';
 import logger from '../utils/logger.js';
-import { uploadFileBuffer } from '../services/fileService.js';
+import path from 'path';
+import { uploadFileBuffer, deleteFileFromStorage } from '../services/fileService.js';
+import { disconnectUserSockets } from '../socket/socketEmitter.js';
+import { isValidEmailAddress } from '../services/emailProvider.js';
+import { hasEmailOrCanonicalCollision } from './authController.js';
+
+const mergeKycDocuments = (userObj, protocol, host) => {
+  const hasLegacy = Array.isArray(userObj.kycDocuments);
+  const hasFileIds = Array.isArray(userObj.kycFileIds);
+  if (!hasLegacy && !hasFileIds) {
+    return undefined;
+  }
+
+  const normalize = (doc) => {
+    if (typeof doc !== 'string') return '';
+    const trimmed = doc.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    return `${protocol}://${host}${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
+  };
+
+  const legacyUrls = hasLegacy ? userObj.kycDocuments.map(normalize).filter(Boolean) : [];
+  const fileIdUrls = hasFileIds
+    ? userObj.kycFileIds
+        .map((fileId) => (fileId ? `${protocol}://${host}/api/files/download/${fileId}` : ''))
+        .filter(Boolean)
+    : [];
+
+  return Array.from(new Set([...legacyUrls, ...fileIdUrls]));
+};
 
 const resolveUserUrls = (user, req) => {
   if (!user) return user;
@@ -24,37 +59,31 @@ const resolveUserUrls = (user, req) => {
       : `${fullAvatar}?v=${versionParam}`;
   }
 
-  if (userObj.kycFileIds && userObj.kycFileIds.length > 0) {
-    userObj.kycDocuments = userObj.kycFileIds.map(fileId => `${protocol}://${host}/api/files/download/${fileId}`);
-  } else if (userObj.kycDocuments && userObj.kycDocuments.length > 0) {
-    userObj.kycDocuments = userObj.kycDocuments.map(doc => {
-      if (doc && !doc.startsWith('http')) {
-        return `${protocol}://${host}/${doc.startsWith('/') ? '' : '/'}${doc}`;
-      }
-      return doc;
-    });
+  const mergedKycDocuments = mergeKycDocuments(userObj, protocol, host);
+  if (mergedKycDocuments !== undefined) {
+    userObj.kycDocuments = mergedKycDocuments;
   }
   return userObj;
 };
 
 export const getAllUsers = asyncHandler(async (req, res) => {
-  const { page = 1, limit = 10, role, search } = req.query;
+  const { role, search } = req.query;
+  const { page, limit, skip } = normalizePagination(req.query, { defaultLimit: 10, maxLimit: 100 });
 
   const filter = {};
   if (role) filter.role = role;
   if (search) {
+    const safeSearch = escapeRegex(search.trim());
     filter.$or = [
-      { firstName: { $regex: search, $options: 'i' } },
-      { lastName: { $regex: search, $options: 'i' } },
-      { email: { $regex: search, $options: 'i' } },
+      { firstName: { $regex: safeSearch, $options: 'i' } },
+      { lastName: { $regex: safeSearch, $options: 'i' } },
+      { email: { $regex: safeSearch, $options: 'i' } },
     ];
   }
 
-  const skip = (page - 1) * limit;
-
   const users = await User.find(filter)
     .skip(skip)
-    .limit(parseInt(limit))
+    .limit(limit)
     .select('-password');
 
   const total = await User.countDocuments(filter);
@@ -62,34 +91,194 @@ export const getAllUsers = asyncHandler(async (req, res) => {
   res.status(200).json({
     success: true,
     data: users.map(u => resolveUserUrls(u, req)),
-    pagination: {
-      page: parseInt(page),
-      limit: parseInt(limit),
-      total,
-      pages: Math.ceil(total / limit),
-    },
+    pagination: { page, limit, total, pages: Math.ceil(total / limit) },
   });
 });
 
+const sanitizeUserProfileDTO = (user, reqUser = null) => {
+  const raw = user.toObject ? user.toObject() : { ...user };
+
+  let safeTechProfile = undefined;
+  if (raw.technicianProfile) {
+    safeTechProfile = {
+      skills: raw.technicianProfile.skills || [],
+      hourlyRate: raw.technicianProfile.hourlyRate,
+      liveStatus: raw.technicianProfile.liveStatus,
+      rating: raw.technicianProfile.rating,
+      totalJobsCompleted: raw.technicianProfile.totalJobsCompleted,
+      serviceAreas: raw.technicianProfile.serviceAreas,
+      bio: raw.technicianProfile.bio,
+      isAvailable: raw.technicianProfile.isAvailable,
+      emergencyAvailable: raw.technicianProfile.emergencyAvailable,
+      managerId: raw.technicianProfile.managerId,
+    };
+  }
+
+  // Determine KYC data authorization: Only Self or Admin can view raw document URLs / file IDs
+  const requesterId = (reqUser?.userId || reqUser?._id || reqUser?.id || '').toString();
+  const targetId = (raw._id || raw.id || '').toString();
+  const isSelf = Boolean(requesterId && targetId && requesterId === targetId);
+  const isAdmin = Boolean(reqUser?.role === 'admin' || reqUser?.role === 'super_admin' || reqUser?.isSuperAdmin === true);
+  const canAccessKycDocs = isSelf || isAdmin;
+
+  const safeDto = {
+    _id: raw._id,
+    id: raw._id ? raw._id.toString() : raw.id,
+    firstName: raw.firstName,
+    lastName: raw.lastName,
+    email: raw.email,
+    phone: raw.phone,
+    role: raw.role,
+    isActive: raw.isActive,
+    isVerified: raw.isVerified,
+    twoFactorEnabled: raw.twoFactorEnabled,
+    avatar: raw.avatar,
+    avatarVersion: raw.avatarVersion,
+    properties: raw.properties,
+    preferences: raw.preferences,
+    technicianProfile: safeTechProfile,
+    kycStatus: raw.kycStatus,
+    kycVerifiedAt: raw.kycVerifiedAt,
+    // KYC Document references only for Self or Admin; omitted for third parties (Managers, etc.)
+    kycDocuments: canAccessKycDocs ? raw.kycDocuments : undefined,
+    kycFileIds: canAccessKycDocs ? raw.kycFileIds : undefined,
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+  };
+
+  delete safeDto.password;
+  delete safeDto.passwordResetToken;
+  delete safeDto.passwordResetExpires;
+  delete safeDto.twoFactorSecret;
+  delete safeDto.emailVerificationToken;
+  delete safeDto.emailVerificationExpires;
+  delete safeDto.tokenVersion;
+
+  if (!canAccessKycDocs) {
+    delete safeDto.kycDocuments;
+    delete safeDto.kycFileIds;
+    delete safeDto.kycLegacyUrls;
+  }
+
+  return safeDto;
+};
+
 export const getUserById = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.params.id).populate('properties');
+  const { id } = req.params;
+  if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+    throw new AppError('User not found', 404);
+  }
+
+  const query = User.findById(id);
+  const user = (query && typeof query.populate === 'function')
+    ? await query.populate('properties')
+    : await query;
 
   if (!user) {
     throw new AppError('User not found', 404);
   }
 
+  const requesterId = (req.user?.userId || req.user?._id || req.user?.id || '').toString();
+  const requesterRole = req.user?.role;
+  const isSuperAdmin = req.user?.isSuperAdmin === true || requesterRole === 'super_admin';
+  const isAdmin = isSuperAdmin || requesterRole === 'admin';
+  const targetId = (user._id || user.id || '').toString();
+  const isSelf = Boolean(requesterId && targetId && requesterId === targetId);
+
+  if (!isSelf && !isAdmin) {
+    if (requesterRole === 'manager') {
+      const targetRole = (user.role || '').toLowerCase();
+      const isValidRequesterOid = mongoose.Types.ObjectId.isValid(requesterId);
+      const managerIds = [requesterId, isValidRequesterOid ? new mongoose.Types.ObjectId(requesterId) : null].filter(Boolean);
+      const managerPropIds = await getManagerPropertyIds(requesterId);
+
+      if (targetRole === 'technician') {
+        const isDirectManager = Boolean(
+          (user.technicianProfile?.managerId && managerIds.some(m => m.toString() === user.technicianProfile.managerId.toString())) ||
+          (user.technicianProfile?.createdBy && managerIds.some(m => m.toString() === user.technicianProfile.createdBy.toString())) ||
+          (user.createdBy && managerIds.some(m => m.toString() === user.createdBy.toString()))
+        );
+
+        let hasAssignedMaintenance = false;
+        if (!isDirectManager && managerPropIds && managerPropIds.length > 0) {
+          const maintenanceDoc = await Maintenance.findOne({
+            assignedTo: user._id,
+            property: { $in: managerPropIds }
+          }).select('_id');
+          if (maintenanceDoc) hasAssignedMaintenance = true;
+        }
+
+        if (!isDirectManager && !hasAssignedMaintenance) {
+          throw new AppError('Forbidden: Access denied to this user profile', 403);
+        }
+      } else if (targetRole === 'tenant' || targetRole === 'user') {
+        const tenantDoc = await Tenant.findOne({
+          $or: [
+            { email: user.email ? user.email.toLowerCase() : '---' },
+            { user: user._id }
+          ],
+          managedBy: { $in: managerIds }
+        }).select('_id');
+
+        let hasLeaseOnManagerProperty = false;
+        if (!tenantDoc && managerPropIds && managerPropIds.length > 0) {
+          const leaseDoc = await Lease.findOne({
+            $or: [
+              { tenant: user._id },
+              ...(tenantDoc ? [{ tenant: tenantDoc._id }] : [])
+            ],
+            property: { $in: managerPropIds }
+          }).select('_id');
+          if (leaseDoc) hasLeaseOnManagerProperty = true;
+        }
+
+        let isAuthorizedPartner = false;
+        if (!tenantDoc && !hasLeaseOnManagerProperty) {
+          try {
+            const { default: messagingAuthService } = await import('../services/messagingAuthService.js');
+            const partners = await messagingAuthService.getAuthorizedPartners(requesterId, 'manager');
+            if (partners.some(p => (p._id && p._id.toString() === user._id.toString()) || (p.id && p.id.toString() === user._id.toString()))) {
+              isAuthorizedPartner = true;
+            }
+          } catch (_) {}
+        }
+
+        if (!tenantDoc && !hasLeaseOnManagerProperty && !isAuthorizedPartner) {
+          throw new AppError('Forbidden: Access denied to this user profile', 403);
+        }
+      } else {
+        throw new AppError('Forbidden: Access denied to this user profile', 403);
+      }
+    } else {
+      throw new AppError('Forbidden: Access denied to this user profile', 403);
+    }
+  }
+
+  const safeData = sanitizeUserProfileDTO(user, req.user);
   res.status(200).json({
     success: true,
-    data: resolveUserUrls(user, req),
+    data: resolveUserUrls(safeData, req),
   });
 });
 
 export const createUser = asyncHandler(async (req, res) => {
   const { firstName, lastName, email, password, phone, role } = req.body;
 
-  // Check if user already exists
-  const existingUser = await User.findOne({ email });
-  if (existingUser) {
+  // Protect super_admin creation
+  const isCallerSuperAdmin = req.user && (req.user.role === 'super_admin' || req.user.isSuperAdmin === true);
+  if (role === 'super_admin' || req.body.isSuperAdmin === true) {
+    if (!isCallerSuperAdmin) {
+      throw new AppError('Forbidden: Only Super Administrators can grant super_admin role or isSuperAdmin privilege', 403);
+    }
+  }
+
+  const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  if (!normalizedEmail || !isValidEmailAddress(normalizedEmail)) {
+    throw new AppError('Please provide a valid email address', 400);
+  }
+
+  // Check if user already exists (exact email first, then canonical Gmail collision check)
+  if (await hasEmailOrCanonicalCollision(normalizedEmail)) {
     throw new AppError('User with this email already exists', 400);
   }
 
@@ -99,10 +288,11 @@ export const createUser = asyncHandler(async (req, res) => {
   const user = await User.create({
     firstName,
     lastName,
-    email,
+    email: normalizedEmail,
     password: hashedPassword,
     phone,
     role: role || 'user',
+    isSuperAdmin: (isCallerSuperAdmin && req.body.isSuperAdmin === true) ? true : false,
   });
 
   user.password = undefined;
@@ -118,19 +308,70 @@ export const createUser = asyncHandler(async (req, res) => {
 
 export const updateUser = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const updateData = req.body;
+  const updateData = { ...req.body };
 
   // Don't allow direct password update through this endpoint
   delete updateData.password;
+
+  // Protect super_admin privilege against unauthorized mass-assignment
+  const isCallerSuperAdmin = req.user && (req.user.role === 'super_admin' || req.user.isSuperAdmin === true);
+
+  if (updateData.role === 'super_admin' || updateData.isSuperAdmin !== undefined) {
+    if (!isCallerSuperAdmin) {
+      throw new AppError('Forbidden: Only Super Administrators can grant or modify super_admin role or isSuperAdmin privilege', 403);
+    }
+  }
+
+  const targetUser = await User.findById(id);
+  if (!targetUser) {
+    throw new AppError('User not found', 404);
+  }
+
+  // Non-super-admins cannot alter accounts that hold super_admin privilege
+  const isTargetSuperAdmin = targetUser.role === 'super_admin' || targetUser.isSuperAdmin === true;
+  if (isTargetSuperAdmin && !isCallerSuperAdmin) {
+    throw new AppError('Forbidden: Cannot modify an account with Super Administrator privileges', 403);
+  }
+
+  // Ensure non-super-admins cannot alter roles or isSuperAdmin
+  if (!isCallerSuperAdmin) {
+    delete updateData.isSuperAdmin;
+    if (updateData.role && updateData.role !== targetUser.role) {
+      throw new AppError('Forbidden: Only Super Administrators can alter user roles in updateUser', 403);
+    }
+  }
+
+  // Validate email updates and reject exact or canonical Gmail collisions with other users
+  if (Object.prototype.hasOwnProperty.call(req.body, 'email') || updateData.email !== undefined) {
+    const normalizedEmail = typeof updateData.email === 'string' ? updateData.email.trim().toLowerCase() : '';
+    if (!normalizedEmail || !isValidEmailAddress(normalizedEmail)) {
+      throw new AppError('Please provide a valid email address', 400);
+    }
+    const targetId = targetUser._id || id;
+    if (await hasEmailOrCanonicalCollision(normalizedEmail, targetId)) {
+      throw new AppError('User with this email already exists', 400);
+    }
+    updateData.email = normalizedEmail;
+  }
+
+  const roleChanged = updateData.role && updateData.role !== targetUser.role;
+  const statusChanged = updateData.isActive !== undefined && updateData.isActive !== targetUser.isActive;
+  const superAdminChanged = updateData.isSuperAdmin !== undefined && updateData.isSuperAdmin !== targetUser.isSuperAdmin;
+
+  // Ensure demoting from super_admin explicitly clears isSuperAdmin
+  if (updateData.role && updateData.role !== 'super_admin') {
+    updateData.isSuperAdmin = false;
+  }
+
+  if (roleChanged || statusChanged || superAdminChanged) {
+    updateData.$inc = { ...(updateData.$inc || {}), tokenVersion: 1 };
+    disconnectUserSockets(id);
+  }
 
   const user = await User.findByIdAndUpdate(id, updateData, {
     new: true,
     runValidators: true,
   }).select('-password');
-
-  if (!user) {
-    throw new AppError('User not found', 404);
-  }
 
   logger.info(`User updated: ${user.email}`);
 
@@ -150,7 +391,9 @@ export const deleteUser = asyncHandler(async (req, res) => {
     throw new AppError('User not found', 404);
   }
 
+  await User.findByIdAndUpdate(id, { $set: { isActive: false }, $inc: { tokenVersion: 1 } });
   await user.deleteOne();
+  disconnectUserSockets(id);
 
   logger.info(`User deleted: ${user.email}`);
 
@@ -164,24 +407,47 @@ export const assignRole = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { role } = req.body;
 
-  if (!['admin', 'manager', 'user'].includes(role)) {
+  const isCallerSuperAdmin = req.user && (req.user.role === 'super_admin' || req.user.isSuperAdmin === true);
+
+  if (role === 'super_admin') {
+    if (!isCallerSuperAdmin) {
+      throw new AppError('Forbidden: Only Super Administrators can assign the super_admin role', 403);
+    }
+  } else if (!['admin', 'manager', 'user', 'technician', 'tenant'].includes(role)) {
     throw new AppError('Invalid role', 400);
   }
 
-  const user = await User.findByIdAndUpdate(id, { role }, { new: true }).select(
-    '-password'
-  );
-
-  if (!user) {
+  const targetUser = await User.findById(id);
+  if (!targetUser) {
     throw new AppError('User not found', 404);
   }
 
-  logger.info(`Role changed for user ${user.email}: ${role}`);
+  const isTargetSuperAdmin = targetUser.role === 'super_admin' || targetUser.isSuperAdmin === true;
+  if (isTargetSuperAdmin && !isCallerSuperAdmin) {
+    throw new AppError('Forbidden: Cannot modify roles for Super Administrator accounts', 403);
+  }
+
+  const roleChanged = targetUser.role !== role;
+  const updateOps = { role };
+  if (role !== 'super_admin') {
+    updateOps.isSuperAdmin = false;
+  }
+  if (roleChanged) {
+    updateOps.$inc = { tokenVersion: 1 };
+  }
+
+  const updatedUser = await User.findByIdAndUpdate(id, updateOps, { new: true, runValidators: true });
+
+  if (roleChanged) {
+    disconnectUserSockets((updatedUser?._id || id)?.toString());
+  }
+
+  logger.info(`Role changed for user ${updatedUser?.email || targetUser.email}: ${role}`);
 
   res.status(200).json({
     success: true,
     message: 'Role assigned successfully',
-    data: user,
+    data: updatedUser || targetUser,
   });
 });
 
@@ -193,15 +459,25 @@ export const toggleUserStatus = asyncHandler(async (req, res) => {
     throw new AppError('User not found', 404);
   }
 
-  user.isActive = !user.isActive;
-  await user.save();
+  const newStatus = !user.isActive;
 
-  logger.info(`User status toggled: ${user.email} - ${user.isActive ? 'Active' : 'Inactive'}`);
+  const updatedUser = await User.findByIdAndUpdate(
+    id,
+    {
+      $set: { isActive: newStatus },
+      $inc: { tokenVersion: 1 },
+    },
+    { new: true, runValidators: true }
+  );
+
+  disconnectUserSockets((updatedUser?._id || user._id || id)?.toString());
+
+  logger.info(`User status toggled: ${updatedUser?.email || user.email} - ${newStatus ? 'Active' : 'Inactive'}`);
 
   res.status(200).json({
     success: true,
-    message: `User ${user.isActive ? 'activated' : 'deactivated'} successfully`,
-    data: user,
+    message: `User ${newStatus ? 'activated' : 'deactivated'} successfully`,
+    data: updatedUser || user,
   });
 });
 
@@ -235,23 +511,62 @@ export const uploadKycDocuments = asyncHandler(async (req, res) => {
   }
 
   const fileRecords = [];
-  for (const file of req.files) {
-    const record = await uploadFileBuffer({
-      buffer: file.buffer,
-      filename: file.originalname,
-      mimeType: file.mimetype,
-      category: 'kyc',
-      uploaderId: req.user.userId || req.user._id,
-      relatedEntityId: user._id,
-      relatedModelName: 'User'
-    });
-    fileRecords.push(record);
-  }
+  const newlyCreatedFiles = [];
 
-  const fileUrls = fileRecords.map(r => r.url);
-  user.kycDocuments = [...user.kycDocuments, ...fileUrls];
-  user.kycStatus = 'pending';
-  await user.save();
+  try {
+    for (const file of req.files) {
+      const record = await uploadFileBuffer({
+        buffer: file.buffer,
+        filename: file.originalname,
+        mimeType: file.mimetype,
+        category: 'kyc',
+        uploaderId: req.user.userId || req.user._id,
+        relatedEntityId: user._id,
+        relatedModelName: 'User'
+      });
+      if (record && !record._isDeduplicated && record.key) {
+        newlyCreatedFiles.push({
+          key: record.key,
+          filename: path.basename(record.key),
+          storageProvider: record.storageProvider,
+          storageBucket: record.storageBucket || null,
+          url: record.url,
+        });
+      }
+      fileRecords.push(record);
+    }
+
+    const fileUrls = fileRecords.map(r => r.url).filter(Boolean);
+    const newFileIds = fileRecords.map(r => r._id).filter(Boolean);
+    const existingDocs = Array.isArray(user.kycDocuments) ? user.kycDocuments.filter(Boolean) : [];
+    const existingIds = Array.isArray(user.kycFileIds) ? user.kycFileIds.filter(Boolean) : [];
+    user.kycDocuments = Array.from(new Set([...existingDocs, ...fileUrls]));
+    const seenIds = new Set();
+    user.kycFileIds = [...existingIds, ...newFileIds].filter((id) => {
+      const key = String(id);
+      if (seenIds.has(key)) return false;
+      seenIds.add(key);
+      return true;
+    });
+    user.kycStatus = 'pending';
+    await user.save();
+  } catch (err) {
+    for (const item of newlyCreatedFiles) {
+      try {
+        await deleteFileFromStorage(item.key, item.filename, {
+          storageProvider: item.storageProvider,
+          storageBucket: item.storageBucket,
+          url: item.url,
+          forceMetadataCleanup: true, // Strictly pre-commit upload rollback
+        });
+      } catch (rollbackErr) {
+        logger.error(
+          `[uploadKycDocuments Rollback] Failed to clean up ${item.key} (provider=${item.storageProvider || 'unknown'}, bucket=${item.storageBucket || 'none'}): ${rollbackErr.message}`
+        );
+      }
+    }
+    throw err;
+  }
 
   logger.info(`KYC documents uploaded for user: ${user.email}`);
 
@@ -367,7 +682,8 @@ export const getPeopleMapData = asyncHandler(async (req, res) => {
 });
 
 export const getPeople = asyncHandler(async (req, res) => {
-  const { role, search, status, city, page = 1, limit = 25, sort = '-createdAt' } = req.query;
+  const { role, search, status, city, sort = '-createdAt' } = req.query;
+  const { page: p, limit: l, skip } = normalizePagination(req.query, { defaultLimit: 25, maxLimit: 100 });
 
   const filter = {};
 
@@ -377,14 +693,17 @@ export const getPeople = asyncHandler(async (req, res) => {
     const managerIds = [managerId, isValidOid ? new mongoose.Types.ObjectId(String(managerId)) : null].filter(Boolean);
 
     // Get manager's technicians
-    const techs = await User.find({
+    const techQuery = User.find({
       role: { $in: ['technician', 'Technician'] },
       $or: [
         { 'technicianProfile.managerId': { $in: managerIds } },
         { 'technicianProfile.createdBy': { $in: managerIds } },
         { createdBy: { $in: managerIds } }
       ]
-    }).select('_id').lean();
+    }).select('_id');
+    const techs = (techQuery && typeof techQuery.lean === 'function')
+      ? await techQuery.lean()
+      : (typeof techQuery?.then === 'function' ? await techQuery : []);
     const techIds = techs.map(t => t._id);
 
     // Get manager's booked/leased tenants
@@ -421,7 +740,8 @@ export const getPeople = asyncHandler(async (req, res) => {
   if (status === 'inactive') filter.isActive = false;
 
   if (search) {
-    const searchRegex = { $regex: search, $options: 'i' };
+    const safeSearch = escapeRegex(search.trim());
+    const searchRegex = { $regex: safeSearch, $options: 'i' };
     filter.$or = [
       { firstName: searchRegex },
       { lastName: searchRegex },
@@ -429,9 +749,6 @@ export const getPeople = asyncHandler(async (req, res) => {
     ];
   }
 
-  const p = Math.max(1, parseInt(page) || 1);
-  const l = Math.max(1, parseInt(limit) || 25);
-  const skip = (p - 1) * l;
 
   const users = await User.find(filter)
     .sort(sort)
@@ -443,7 +760,7 @@ export const getPeople = asyncHandler(async (req, res) => {
 
   res.status(200).json({
     success: true,
-    data: users.map((u) => resolveUserUrls(u, req)),
+    data: users.map((u) => resolveUserUrls(sanitizeUserProfileDTO(u, req.user), req)),
     pagination: {
       page: p,
       limit: l,
@@ -452,6 +769,8 @@ export const getPeople = asyncHandler(async (req, res) => {
     },
   });
 });
+
+export const getUsers = getPeople;
 
 export const getAvailableTechnicians = asyncHandler(async (req, res) => {
   const query = {

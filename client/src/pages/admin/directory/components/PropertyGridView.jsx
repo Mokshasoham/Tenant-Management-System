@@ -70,7 +70,7 @@ export default function PropertyGridView({
               {/* Card Body */}
               <div className="p-5 space-y-4">
                 <div>
-                  <h3 className="font-bold text-slate-100 text-sm group-hover:text-indigo-400 transition-colors line-clamp-1">
+                  <h3 className="font-bold text-slate-100 text-xs sm:text-sm group-hover:text-indigo-400 transition-colors line-clamp-2 break-words leading-snug">
                     {p.name}
                   </h3>
                   <p className="text-xs text-slate-400 flex items-center gap-1 mt-1">

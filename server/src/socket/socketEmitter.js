@@ -31,3 +31,22 @@ export const emitToUser = (userId, eventName, data) => {
         return false;
     }
 };
+
+/**
+ * Forcibly disconnect all active socket instances for a user on this process instance.
+ * Note: Under in-memory adapter, this disconnects sockets connected to the current process.
+ * @param {string} userId - Target user ID
+ */
+export const disconnectUserSockets = (userId) => {
+    if (!ioInstance || !userId) {
+        return false;
+    }
+    try {
+        ioInstance.in(userId.toString()).disconnectSockets(true);
+        logger.info(`[SocketEmitter] Forcibly disconnected sockets for user ${userId}`);
+        return true;
+    } catch (err) {
+        logger.error(`[SocketEmitter] Error disconnecting sockets for user ${userId}: ${err.message}`);
+        return false;
+    }
+};

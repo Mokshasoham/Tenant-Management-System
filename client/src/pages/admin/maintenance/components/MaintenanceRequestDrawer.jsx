@@ -34,7 +34,7 @@ export default function MaintenanceRequestDrawer({ request, onClose, onUpdateSta
         exit={{ x: '100%' }}
         transition={{ type: 'spring', damping: 25, stiffness: 200 }}
         className={cn(
-          "w-full max-w-xl h-full border-l p-6 flex flex-col justify-between shadow-2xl overflow-y-auto space-y-6",
+          "w-full max-w-xl h-full border-l p-4 sm:p-6 flex flex-col justify-between shadow-2xl overflow-y-auto space-y-4 sm:space-y-6",
           theme === 'light' ? "bg-white border-slate-200 text-slate-900" : "bg-[#0c0d15] border-white/10 text-white"
         )}
       >

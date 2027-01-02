@@ -7,7 +7,12 @@ import Offer from '../models/Offer.js';
 import { AppError, asyncHandler } from '../utils/errorHandling.js';
 import logger from '../utils/logger.js';
 import sharp from 'sharp';
-import { uploadFileBuffer } from '../services/fileService.js';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { uploadFileBuffer, deleteFileFromStorage } from '../services/fileService.js';
+import { cleanupRequestTempDir } from '../middleware/uploadMiddleware.js';
+import { isSlotExpired } from '../utils/visitTimeHelper.js';
 
 export const validateAndReconcileNegotiation = (negotiation, rentAmount) => {
   if (!negotiation) return undefined;
@@ -66,8 +71,8 @@ export const validateAndReconcileNegotiation = (negotiation, rentAmount) => {
 export const resolvePropertyUrls = (property, req) => {
   if (!property) return property;
   const propObj = property.toObject ? property.toObject() : property;
-  const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'https';
-  const host = req.get('host');
+  const protocol = req.headers?.['x-forwarded-proto'] || req.protocol || 'https';
+  const host = (typeof req.get === 'function' ? req.get('host') : req.headers?.host) || 'localhost:5000';
   const baseUrl = `${protocol}://${host}`;
 
   const cleanUrl = (rawUrl, fileId = null) => {
@@ -129,9 +134,102 @@ export const resolvePropertyUrls = (property, req) => {
   return propObj;
 };
 
-import { getAuthenticatedUserId } from '../utils/managerHelper.js';
+import { getAuthenticatedUserId, isManagerPropertyOwner } from '../utils/managerHelper.js';
+import { isTenantRole, getAuthenticatedTenant } from '../utils/tenantHelper.js';
 import { getPublicPropertyFilter, isPropertyPubliclyVisible } from '../utils/propertyVisibility.js';
 import { extractPropertyCoords, getProximityDetails, calculateSimilarityScore } from '../utils/propertyDiscovery.js';
+import { normalizePagination, escapeRegex, normalizeSort, normalizeCandidateLimit } from '../utils/paginationHelper.js';
+
+export { normalizeCandidateLimit };
+
+/**
+ * Context-aware property response sanitization DTO.
+ *
+ * Security Policy:
+ * 1. Admin/Super Admin: full property and tenant management details.
+ * 2. Property Owner/Manager: full property management details for their assigned property.
+ * 3. Active Tenant of this property: permitted to see their own active lease details, but NOT other tenants' leases or history.
+ * 4. Public Guest, Unrelated Tenant, or Rival Manager:
+ *    - Strips `currentTenant` completely (no resident names, phone numbers, emails, PII).
+ *    - Strips `leases` completely (no private lease history, agreements, or terms).
+ *    - Sanitizes `activeLease` to public availability metadata ONLY ({ status: 'active', endDate: ... }),
+ *      ensuring booking calculators can derive availability dates without disclosing tenant identities, rent amounts, documents, or signatures.
+ *
+ * @param {Object} propertyObj - Resolved property object
+ * @param {Object} req - Express request
+ * @returns {Object} Sanitized property DTO
+ */
+export const sanitizePropertyDTO = (propertyObj, req) => {
+  if (!propertyObj) return propertyObj;
+  const dto = { ...propertyObj };
+
+  const reqUser = req?.user;
+  const requesterId = getAuthenticatedUserId(req);
+
+  const isAdmin = Boolean(
+    reqUser && (reqUser.role === 'admin' || reqUser.role === 'super_admin' || reqUser.isSuperAdmin === true)
+  );
+
+  const ownerId = String(dto.owner?._id || dto.owner || '');
+  const managerId = String(dto.manager?._id || dto.manager || '');
+  const isOwnerOrManager = Boolean(
+    requesterId && (ownerId === String(requesterId) || managerId === String(requesterId))
+  );
+
+  // If Admin or the authorized Property Owner/Manager, permit management fields
+  if (isAdmin || isOwnerOrManager) {
+    return dto;
+  }
+
+  // Check if requester is the active tenant for this property
+  let isCurrentTenant = false;
+  if (requesterId && dto.activeLease) {
+    const alTenant = dto.activeLease.tenant;
+    const alTenantId = String(alTenant?._id || alTenant || '');
+    const alTenantUserId = String(alTenant?.user?._id || alTenant?.user || '');
+    const reqEmail = reqUser?.email ? String(reqUser.email).trim().toLowerCase() : '';
+    const tenantEmail = alTenant?.email ? String(alTenant.email).trim().toLowerCase() : '';
+
+    if (
+      (alTenantId && alTenantId === String(requesterId)) ||
+      (alTenantUserId && alTenantUserId === String(requesterId)) ||
+      (reqEmail && tenantEmail && reqEmail === tenantEmail)
+    ) {
+      isCurrentTenant = true;
+    }
+  }
+
+  // If requester is the authentic tenant of the active lease:
+  if (isCurrentTenant) {
+    // Retain their own activeLease, but strip other tenants' leases and historical records
+    delete dto.leases;
+    if (dto.currentTenant) {
+      delete dto.currentTenant;
+    }
+    return dto;
+  }
+
+  // Public visitor, third-party tenant, or rival manager:
+  // Strictly minimize and strip private tenant/lease data
+  delete dto.currentTenant;
+  delete dto.leases;
+
+  if (dto.activeLease) {
+    // Preserve ONLY availability metadata for prospective booking calculators
+    dto.activeLease = {
+      status: dto.activeLease.status || 'active',
+      endDate: dto.activeLease.endDate || null,
+    };
+  }
+
+  return dto;
+};
+
+export const RECOMMENDATION_DEFAULT_CANDIDATE_LIMIT = 100;
+export const RECOMMENDATION_MAX_CANDIDATE_LIMIT = 200;
+export const RECOMMENDATION_CANDIDATE_PROJECTION = '_id name type city state address location geo rentAmount bedrooms bathrooms squareFeet builtUpArea furnishing amenities createdAt';
+
+const ALLOWED_PROPERTY_SORT_FIELDS = ['createdAt', 'rentAmount', 'bedrooms', 'bathrooms', 'squareFeet', 'name', 'rating', 'updatedAt'];
 
 export const getAllProperties = asyncHandler(async (req, res) => {
   const {
@@ -165,7 +263,8 @@ export const getAllProperties = asyncHandler(async (req, res) => {
   const userId = getAuthenticatedUserId(req);
 
   const isManagerPortal = req.user?.role === 'manager' && scope !== 'public' && isPublic !== 'true';
-  const isAdmin = req.user?.role === 'admin' && scope !== 'public' && isPublic !== 'true';
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = (isSuper || req.user?.role === 'admin') && scope !== 'public' && isPublic !== 'true';
 
   if (isManagerPortal) {
     // Managers see only their own properties in manager portal
@@ -197,8 +296,8 @@ export const getAllProperties = asyncHandler(async (req, res) => {
       filter.type = t;
     }
   }
-  if (city) filter.city = { $regex: city.trim(), $options: 'i' };
-  if (state) filter.state = { $regex: state.trim(), $options: 'i' };
+  if (city) filter.city = { $regex: escapeRegex(city.trim()), $options: 'i' };
+  if (state) filter.state = { $regex: escapeRegex(state.trim()), $options: 'i' };
 
   if (minPrice || maxPrice) {
     filter.rentAmount = filter.rentAmount || {};
@@ -224,11 +323,12 @@ export const getAllProperties = asyncHandler(async (req, res) => {
   }
 
   if (search) {
+    const safeSearch = escapeRegex(search.trim());
     const searchOrParts = [
-      { name: { $regex: search, $options: 'i' } },
-      { address: { $regex: search, $options: 'i' } },
-      { city: { $regex: search, $options: 'i' } },
-      { state: { $regex: search, $options: 'i' } },
+      { name: { $regex: safeSearch, $options: 'i' } },
+      { address: { $regex: safeSearch, $options: 'i' } },
+      { city: { $regex: safeSearch, $options: 'i' } },
+      { state: { $regex: safeSearch, $options: 'i' } },
     ];
     if (filter.$or) {
       filter.$and = [{ $or: filter.$or }, { $or: searchOrParts }];
@@ -238,15 +338,16 @@ export const getAllProperties = asyncHandler(async (req, res) => {
     }
   }
 
-  const sortObj = {};
-  sortObj[sortBy] = sortOrder === 'asc' ? 1 : -1;
+  const { sortObj } = normalizeSort(sortBy, sortOrder, ALLOWED_PROPERTY_SORT_FIELDS, 'createdAt', 'desc');
+  const { page: resolvedPage, limit: resolvedLimit, skip } = normalizePagination(req.query, { defaultLimit: 10, maxLimit: 100 });
 
-  const skip = (page - 1) * limit;
+
+
 
   const properties = await Property.find(filter)
     .sort(sortObj)
     .skip(skip)
-    .limit(parseInt(limit))
+    .limit(resolvedLimit)
     .populate('owner', 'firstName lastName email phone avatar role isTest isInternal')
     .populate('manager', 'firstName lastName email phone avatar role isTest isInternal')
     .populate('currentTenant', 'firstName lastName email')
@@ -264,17 +365,17 @@ export const getAllProperties = asyncHandler(async (req, res) => {
     if (!resolved.manager && resolved.owner) {
       resolved.manager = resolved.owner;
     }
-    return resolved;
+    return sanitizePropertyDTO(resolved, req);
   });
 
   res.status(200).json({
     success: true,
     data: resolvedProperties,
     pagination: {
-      page: parseInt(page),
-      limit: parseInt(limit),
+      page: resolvedPage,
+      limit: resolvedLimit,
       total,
-      pages: Math.ceil(total / limit),
+      pages: Math.ceil(total / resolvedLimit),
     },
   });
 });
@@ -378,7 +479,8 @@ export const getPropertyById = asyncHandler(async (req, res) => {
 
   // Tenant / Public guest visibility validation
   const requesterId = getAuthenticatedUserId(req);
-  const isManagerOrAdmin = req.user?.role === 'admin' ||
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isManagerOrAdmin = isSuper || req.user?.role === 'admin' ||
     (requesterId && (
       String(property.owner?._id || property.owner) === String(requesterId) ||
       String(property.manager?._id || property.manager) === String(requesterId)
@@ -496,12 +598,15 @@ export const getPropertyById = asyncHandler(async (req, res) => {
 
   res.status(200).json({
     success: true,
-    data: resolved,
+    data: sanitizePropertyDTO(resolved, req),
   });
 });
 
 export const createProperty = asyncHandler(async (req, res) => {
-  const userId = req.user.userId || req.user._id || req.user.id;
+  const userId = getAuthenticatedUserId(req);
+  if (!userId) {
+    throw new AppError('Authentication required', 401);
+  }
   const userRole = req.user.role || 'manager';
 
   // ══ MANAGER SUBSCRIPTION PROPERTY CAPACITY GUARD ══
@@ -518,18 +623,28 @@ export const createProperty = asyncHandler(async (req, res) => {
     negotiation
   } = req.body;
 
+  let reconciledLocation = undefined;
   let geo = undefined;
-  if (location && typeof location.lat === 'number' && typeof location.lng === 'number') {
-    geo = {
-      type: 'Point',
-      coordinates: [Number(location.lng), Number(location.lat)]
-    };
+  if (location && location.lat !== undefined && location.lat !== null && location.lng !== undefined && location.lng !== null) {
+    const latNum = Number(location.lat);
+    const lngNum = Number(location.lng);
+    if (!isNaN(latNum) && !isNaN(lngNum) && latNum >= -90 && latNum <= 90 && lngNum >= -180 && lngNum <= 180) {
+      reconciledLocation = { lat: latNum, lng: lngNum };
+      geo = {
+        type: 'Point',
+        coordinates: [lngNum, latNum]
+      };
+    }
+  }
+
+  if (publishStatus === 'published' && !reconciledLocation) {
+    throw new AppError('Valid geographic coordinates (latitude and longitude) are required to publish a property.', 400);
   }
 
   const reconciledNegotiation = validateAndReconcileNegotiation(negotiation, rentAmount);
 
   const property = await Property.create({
-    name, address, city, state, zipCode, country, type, bedrooms, bathrooms, squareFeet, rentAmount, depositAmount, amenities, owner: userId, manager: manager || userId, description, status: 'available', publishStatus, bookingType, location, geo, seo, openGraph, virtualTourUrl,
+    name, address, city, state, zipCode, country, type, bedrooms, bathrooms, squareFeet, rentAmount, depositAmount, amenities, owner: userId, manager: manager || userId, description, status: 'available', publishStatus, bookingType, location: reconciledLocation || location, geo, seo, openGraph, virtualTourUrl,
     bhk, floor, totalFloors, furnishing, balcony, parking, garden, builtUpArea,
     commercialArea, frontage, washroom, electricity, suitableFor,
     totalBeds, roomType, occupancyCapacity, genderPreference, foodAvailability, acAvailable, roomSharing, bathroomType, facilities, commonFacilities, typeDetails,
@@ -564,19 +679,31 @@ export const updateProperty = asyncHandler(async (req, res) => {
     throw new AppError('Property not found', 404);
   }
 
-  if (req.user?.role !== 'admin' && existing.owner?.toString() !== userId && existing.manager?.toString() !== userId) {
+  if (req.user?.role !== 'admin' && existing.owner?.toString() !== userId?.toString() && existing.manager?.toString() !== userId?.toString()) {
     throw new AppError('Forbidden: You do not have permission to update this property', 403);
   }
 
   // Use the spread payload but sanitize manager ID & sync geo coordinates
   const updateData = { ...rest };
   if (manager) updateData.manager = manager;
-  if (location && typeof location.lat === 'number' && typeof location.lng === 'number') {
-    updateData.location = location;
-    updateData.geo = {
-      type: 'Point',
-      coordinates: [Number(location.lng), Number(location.lat)]
-    };
+  if (location && location.lat !== undefined && location.lat !== null && location.lng !== undefined && location.lng !== null) {
+    const latNum = Number(location.lat);
+    const lngNum = Number(location.lng);
+    if (!isNaN(latNum) && !isNaN(lngNum) && latNum >= -90 && latNum <= 90 && lngNum >= -180 && lngNum <= 180) {
+      updateData.location = { lat: latNum, lng: lngNum };
+      updateData.geo = {
+        type: 'Point',
+        coordinates: [lngNum, latNum]
+      };
+    } else {
+      throw new AppError('Invalid coordinates provided. Latitude must be between -90 and 90, Longitude between -180 and 180.', 400);
+    }
+  } else if (rest.publishStatus === 'published') {
+    const effLat = updateData.location?.lat ?? existing.location?.lat;
+    const effLng = updateData.location?.lng ?? existing.location?.lng;
+    if (effLat === undefined || effLng === undefined || isNaN(Number(effLat)) || isNaN(Number(effLng))) {
+      throw new AppError('Valid geographic coordinates are required before publishing this property.', 400);
+    }
   }
 
   if (negotiation !== undefined) {
@@ -692,76 +819,291 @@ export const getPropertyStats = asyncHandler(async (req, res) => {
   });
 });
 
+const MAX_IMAGE_PIXELS = 40 * 1000 * 1000; // 40 Megapixels (~8000x5000), bounds uncompressed RGBA decoding memory to ~160MB
+
+const VIDEO_EXT_MAP = {
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+  'video/x-msvideo': 'avi',
+  'video/avi': 'avi'
+};
+
+const computeFileSha256 = (filePath) => {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', (err) => reject(err));
+  });
+};
+
 export const uploadPropertyMedia = asyncHandler(async (req, res) => {
   const { id } = req.params;
+  const userId = getAuthenticatedUserId(req);
+
+  if (!userId) {
+    throw new AppError('Authentication required', 401);
+  }
+
   const property = await Property.findById(id);
 
   if (!property) {
     throw new AppError('Property not found', 404);
   }
 
-  if (req.user.role !== 'admin' && property.owner.toString() !== req.user.userId && property.manager?.toString() !== req.user.userId) {
-    throw new AppError('Unauthorized to upload media for this property', 403);
+  const isOwner = property.owner && property.owner.toString() === userId.toString();
+  const isManager = property.manager && property.manager.toString() === userId.toString();
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+
+  if (!isAdmin && !isOwner && !isManager) {
+    throw new AppError('Unauthorized: You do not have permission to upload media for this property', 403);
   }
 
   if (!req.files || req.files.length === 0) {
     throw new AppError('No files uploaded', 400);
   }
 
-  const mediaUrls = await Promise.all(
-    req.files.map(async (file) => {
-      let processedBuffer = file.buffer;
-      let mimeType = file.mimetype;
-      let filename = `property-${id}-${Date.now()}-${Math.random().toString(36).substring(7)}`;
-      let isVideo = file.mimetype.startsWith('video/');
+  const reqTempFiles = [];
+  const newlyCreatedFiles = [];
+  const mediaUrls = [];
 
-      if (!isVideo) {
-        processedBuffer = await sharp(file.buffer)
-          .resize({ width: 1920, withoutEnlargement: true })
-          .webp({ quality: 80 })
-          .toBuffer();
-        mimeType = 'image/webp';
-        filename += '.webp';
-      } else {
-        const ext = file.originalname.split('.').pop();
-        filename += `.${ext}`;
+  try {
+    // Process files sequentially to maintain bounded, deterministic memory usage
+    for (let i = 0; i < req.files.length; i++) {
+      const file = req.files[i];
+      if (file.path) {
+        reqTempFiles.push(file.path);
       }
 
-      const uploadResult = await uploadFileBuffer({
-        buffer: processedBuffer,
-        filename,
-        mimeType,
-        category: 'properties',
-        relatedEntityId: property._id,
-        relatedModelName: 'Property'
-      });
+      let mimeType = file.mimetype || 'application/octet-stream';
+      const isVideo = mimeType.startsWith('video/');
+      let ext;
+      let sha256;
+      let uploadResult;
 
-      return {
+      if (!isVideo) {
+        mimeType = 'image/webp';
+        ext = 'webp';
+
+        if (file.path) {
+          // Sharp disk-to-disk conversion: transform without buffering full bitmap in memory
+          const convertedDir = req.uploadTempDir || path.dirname(file.path);
+          const transformedPath = path.join(convertedDir, `transformed-${Date.now()}-${i}-${crypto.randomBytes(8).toString('hex')}.webp`);
+          reqTempFiles.push(transformedPath);
+
+          try {
+            await sharp(file.path, { limitInputPixels: MAX_IMAGE_PIXELS })
+              .resize({ width: 1920, withoutEnlargement: true })
+              .webp({ quality: 80 })
+              .toFile(transformedPath);
+          } catch (sharpErr) {
+            if (sharpErr.message && (sharpErr.message.includes('pixel limit') || sharpErr.message.includes('Input image exceeds pixel limit'))) {
+              throw new AppError('Image dimensions exceed maximum supported resolution (40 Megapixels)', 400);
+            }
+            throw new AppError(`Image processing failed: ${sharpErr.message}`, 400);
+          }
+
+          sha256 = await computeFileSha256(transformedPath);
+          const filename = `property-${id}-${sha256.substring(0, 16)}.${ext}`;
+
+          uploadResult = await uploadFileBuffer({
+            filePath: transformedPath,
+            filename,
+            mimeType,
+            category: 'properties',
+            uploaderId: userId,
+            relatedEntityId: property._id,
+            relatedModelName: 'Property'
+          });
+
+          if (uploadResult && !uploadResult._isDeduplicated) {
+            newlyCreatedFiles.push({
+              key: uploadResult.key,
+              fileId: uploadResult._id,
+              storageProvider: uploadResult.storageProvider,
+              storageBucket: uploadResult.storageBucket,
+              url: uploadResult.url,
+            });
+          }
+        } else if (file.buffer) {
+          // Fallback compatibility for unit-test fixtures providing in-memory buffers
+          let processedBuffer;
+          try {
+            processedBuffer = await sharp(file.buffer, { limitInputPixels: MAX_IMAGE_PIXELS })
+              .resize({ width: 1920, withoutEnlargement: true })
+              .webp({ quality: 80 })
+              .toBuffer();
+          } catch (sharpErr) {
+            if (sharpErr.message && (sharpErr.message.includes('pixel limit') || sharpErr.message.includes('Input image exceeds pixel limit'))) {
+              throw new AppError('Image dimensions exceed maximum supported resolution (40 Megapixels)', 400);
+            }
+            throw new AppError(`Image processing failed: ${sharpErr.message}`, 400);
+          }
+
+          sha256 = crypto.createHash('sha256').update(processedBuffer).digest('hex');
+          const filename = `property-${id}-${sha256.substring(0, 16)}.${ext}`;
+
+          uploadResult = await uploadFileBuffer({
+            buffer: processedBuffer,
+            filename,
+            mimeType,
+            category: 'properties',
+            uploaderId: userId,
+            relatedEntityId: property._id,
+            relatedModelName: 'Property'
+          });
+
+          if (uploadResult && !uploadResult._isDeduplicated) {
+            newlyCreatedFiles.push({
+              key: uploadResult.key,
+              fileId: uploadResult._id,
+              storageProvider: uploadResult.storageProvider,
+              storageBucket: uploadResult.storageBucket,
+              url: uploadResult.url,
+            });
+          }
+        } else {
+          throw new AppError('Invalid file: neither file path nor buffer is present', 400);
+        }
+      } else {
+        // Video file: stream hash and stream upload; never load full video into a Buffer
+        const rawExt = file.originalname && file.originalname.includes('.')
+          ? file.originalname.split('.').pop().toLowerCase()
+          : '';
+        ext = VIDEO_EXT_MAP[mimeType] || (/^[a-z0-9]+$/i.test(rawExt) ? rawExt : 'mp4');
+
+        if (file.path) {
+          sha256 = await computeFileSha256(file.path);
+          const filename = `property-${id}-${sha256.substring(0, 16)}.${ext}`;
+
+          uploadResult = await uploadFileBuffer({
+            filePath: file.path,
+            filename,
+            mimeType,
+            category: 'properties',
+            uploaderId: userId,
+            relatedEntityId: property._id,
+            relatedModelName: 'Property'
+          });
+
+          if (uploadResult && !uploadResult._isDeduplicated) {
+            newlyCreatedFiles.push({
+              key: uploadResult.key,
+              fileId: uploadResult._id,
+              storageProvider: uploadResult.storageProvider,
+              storageBucket: uploadResult.storageBucket,
+              url: uploadResult.url,
+            });
+          }
+        } else if (file.buffer) {
+          sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
+          const filename = `property-${id}-${sha256.substring(0, 16)}.${ext}`;
+
+          uploadResult = await uploadFileBuffer({
+            buffer: file.buffer,
+            filename,
+            mimeType,
+            category: 'properties',
+            uploaderId: userId,
+            relatedEntityId: property._id,
+            relatedModelName: 'Property'
+          });
+
+          if (uploadResult && !uploadResult._isDeduplicated) {
+            newlyCreatedFiles.push({
+              key: uploadResult.key,
+              fileId: uploadResult._id,
+              storageProvider: uploadResult.storageProvider,
+              storageBucket: uploadResult.storageBucket,
+              url: uploadResult.url,
+            });
+          }
+        } else {
+          throw new AppError('Invalid file: neither file path nor buffer is present', 400);
+        }
+      }
+
+      mediaUrls.push({
         fileId: uploadResult._id,
         url: uploadResult.url,
         mediaType: isVideo ? 'video' : 'image',
         key: uploadResult.key
-      };
-    })
-  );
+      });
+    }
 
-  property.media = [...(property.media || []), ...mediaUrls];
-  
-  // Synchronize legacy images and videos arrays
-  const imageUrls = property.media.filter(m => m.mediaType === 'image').map(m => m.url);
-  const videoUrls = property.media.filter(m => m.mediaType === 'video').map(m => m.url);
-  if (imageUrls.length > 0) property.images = imageUrls;
-  if (videoUrls.length > 0) property.videos = videoUrls;
+    // Robust deduplication against existing media on the property
+    const existingMedia = property.media || [];
+    const seenIdentifiers = new Set();
+    existingMedia.forEach((m) => {
+      if (m.key) seenIdentifiers.add(m.key);
+      if (m.fileId) seenIdentifiers.add(m.fileId.toString());
+      if (m.url) seenIdentifiers.add(m.url);
+    });
 
-  await property.save();
+    const uniqueNewMedia = [];
+    for (const item of mediaUrls) {
+      const hasKey = item.key && seenIdentifiers.has(item.key);
+      const hasFileId = item.fileId && seenIdentifiers.has(item.fileId.toString());
+      const hasUrl = item.url && seenIdentifiers.has(item.url);
 
-  logger.info(`Property media uploaded for: ${property.name}`);
+      if (!hasKey && !hasFileId && !hasUrl) {
+        uniqueNewMedia.push(item);
+        if (item.key) seenIdentifiers.add(item.key);
+        if (item.fileId) seenIdentifiers.add(item.fileId.toString());
+        if (item.url) seenIdentifiers.add(item.url);
+      }
+    }
 
-  res.status(200).json({
-    success: true,
-    message: 'Media uploaded successfully',
-    data: resolvePropertyUrls(property, req).media,
-  });
+    property.media = [...existingMedia, ...uniqueNewMedia];
+
+    // Synchronize legacy images and videos arrays (deduplicated)
+    const imageUrls = property.media.filter(m => m.mediaType === 'image').map(m => m.url);
+    const videoUrls = property.media.filter(m => m.mediaType === 'video').map(m => m.url);
+    property.images = Array.from(new Set(imageUrls.filter(Boolean)));
+    property.videos = Array.from(new Set(videoUrls.filter(Boolean)));
+
+    await property.save();
+
+    logger.info(`Property media uploaded for: ${property.name}`);
+
+    res.status(200).json({
+      success: true,
+      message: 'Media uploaded successfully',
+      data: resolvePropertyUrls(property, req).media,
+    });
+  } catch (err) {
+    // Failure rollback: remove only storage objects created exclusively by this request
+    for (const item of newlyCreatedFiles) {
+      try {
+        if (item.key) {
+          await deleteFileFromStorage(item.key, path.basename(item.key), {
+            storageProvider: item.storageProvider,
+            storageBucket: item.storageBucket,
+            url: item.url,
+            forceMetadataCleanup: true, // Strictly pre-commit upload rollback
+          });
+        }
+      } catch (rollbackErr) {
+        logger.error(
+          `[uploadPropertyMedia Rollback] Failed to clean up file ${item.key} (provider=${item.storageProvider || 'unknown'}, bucket=${item.storageBucket || 'none'}): ${rollbackErr.message}`
+        );
+      }
+    }
+    throw err;
+  } finally {
+    // Guaranteed cleanup: remove any temporary files and the per-request staging directory
+    for (const tempPath of reqTempFiles) {
+      try {
+        if (fs.existsSync(tempPath)) {
+          await fs.promises.unlink(tempPath);
+        }
+      } catch (_) {}
+    }
+    await cleanupRequestTempDir(req);
+  }
 });
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -770,10 +1112,13 @@ export const uploadPropertyMedia = asyncHandler(async (req, res) => {
 // ══════════════════════════════════════════════════════════════════════════════
 export const getNearbyProperties = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const limit = Math.min(20, Math.max(1, Number(req.query.limit) || 6));
+  const limit = Math.min(20, Math.max(1, Math.floor(Number(req.query.limit)) || 6));
   const maxRadiusKm = Number(req.query.radius) || 50;
 
-  const target = await Property.findById(id);
+  // Bounded candidate pool limit (strictly sanitized positive integer, default 100, max 200)
+  const candidatePoolLimit = normalizeCandidateLimit(req.query.candidateLimit, limit);
+
+  const target = await Property.findById(id).lean();
   if (!target) {
     throw new AppError('Property not found', 404);
   }
@@ -783,65 +1128,273 @@ export const getNearbyProperties = asyncHandler(async (req, res) => {
   // Apply authoritative public property visibility filter excluding target property
   const publicFilter = await getPublicPropertyFilter({ _id: { $ne: target._id } });
 
-  const candidates = await Property.find(publicFilter)
-    .populate('owner', 'firstName lastName email phone avatar role isTest isInternal')
-    .populate('manager', 'firstName lastName email phone avatar role isTest isInternal')
-    .populate({
-      path: 'leases',
-      select: 'status endDate',
-      match: { status: 'active' }
-    })
-    .populate('activeLease');
+  const candidates = [];
+  const seenIds = new Set([String(target._id)]);
 
-  // Compute proximity for each candidate
+  const hasValidCoords = Boolean(
+    targetCoords &&
+    typeof targetCoords.lat === 'number' &&
+    typeof targetCoords.lng === 'number' &&
+    Number.isFinite(targetCoords.lat) &&
+    Number.isFinite(targetCoords.lng) &&
+    Math.abs(targetCoords.lat) <= 90 &&
+    Math.abs(targetCoords.lng) <= 180
+  );
+
+  let geoNearSucceeded = false;
+
+  // Strategy 1: Prefer MongoDB $geoNear when valid coordinates and 2dsphere index are available
+  if (hasValidCoords && typeof Property.aggregate === 'function') {
+    try {
+      const maxRadiusMeters = maxRadiusKm * 1000;
+      const geoNearResults = await Property.aggregate([
+        {
+          $geoNear: {
+            near: {
+              type: 'Point',
+              coordinates: [Number(targetCoords.lng), Number(targetCoords.lat)],
+            },
+            distanceField: 'calculatedDistanceMeters',
+            maxDistance: maxRadiusMeters,
+            query: publicFilter,
+            spherical: true,
+          },
+        },
+        { $limit: candidatePoolLimit },
+        {
+          $project: {
+            _id: 1,
+            name: 1,
+            type: 1,
+            city: 1,
+            state: 1,
+            address: 1,
+            location: 1,
+            geo: 1,
+            rentAmount: 1,
+            bedrooms: 1,
+            bathrooms: 1,
+            squareFeet: 1,
+            builtUpArea: 1,
+            furnishing: 1,
+            amenities: 1,
+            createdAt: 1,
+            calculatedDistanceMeters: 1,
+          },
+        },
+      ]);
+
+      if (Array.isArray(geoNearResults) && geoNearResults.length > 0) {
+        geoNearSucceeded = true;
+        for (const p of geoNearResults) {
+          if (!seenIds.has(String(p._id))) {
+            seenIds.add(String(p._id));
+            candidates.push(p);
+          }
+        }
+      }
+    } catch (geoErr) {
+      // If $geoNear fails (e.g. mock test environment without 2dsphere index), fall through to fallback
+    }
+  }
+
+  // Fallback behavior: If coordinates are missing or invalid, or if 2dsphere aggregation fails at runtime, or if the aggregation returns 0 candidates
+  if (!geoNearSucceeded) {
+    // Strategy 2: Indexed coordinate bounding-box fallback if valid coordinates exist
+    if (candidates.length === 0 && hasValidCoords) {
+      const latDelta = maxRadiusKm / 111.0;
+      const cosLat = Math.cos((targetCoords.lat * Math.PI) / 180.0);
+      const lngDelta = maxRadiusKm / (111.0 * (Math.abs(cosLat) > 0.01 ? Math.abs(cosLat) : 1));
+
+      const boxFilter = {
+        ...publicFilter,
+        _id: { $nin: Array.from(seenIds) },
+        'location.lat': { $gte: targetCoords.lat - latDelta, $lte: targetCoords.lat + latDelta },
+        'location.lng': { $gte: targetCoords.lng - lngDelta, $lte: targetCoords.lng + lngDelta },
+      };
+
+      const boxCandidates = await Property.find(boxFilter)
+        .select(RECOMMENDATION_CANDIDATE_PROJECTION)
+        .limit(candidatePoolLimit)
+        .lean();
+
+      for (const p of boxCandidates) {
+        if (!seenIds.has(String(p._id))) {
+          seenIds.add(String(p._id));
+          candidates.push(p);
+        }
+      }
+    }
+
+    // Strategy 3: City-level indexed fallback if still 0 candidates
+    const targetCity = target.city?.trim();
+    if (candidates.length === 0 && targetCity) {
+      const cityFilter = {
+        ...publicFilter,
+        _id: { $nin: Array.from(seenIds) },
+        city: { $regex: `^${escapeRegex(targetCity)}$`, $options: 'i' },
+      };
+
+      const cityCandidates = await Property.find(cityFilter)
+        .select(RECOMMENDATION_CANDIDATE_PROJECTION)
+        .limit(candidatePoolLimit)
+        .lean();
+
+      for (const p of cityCandidates) {
+        if (!seenIds.has(String(p._id))) {
+          seenIds.add(String(p._id));
+          candidates.push(p);
+        }
+      }
+    }
+
+    // Strategy 4: State-level fallback if still 0 candidates
+    const targetState = target.state?.trim();
+    if (candidates.length === 0 && targetState) {
+      const stateFilter = {
+        ...publicFilter,
+        _id: { $nin: Array.from(seenIds) },
+        state: { $regex: `^${escapeRegex(targetState)}$`, $options: 'i' },
+      };
+
+      const stateCandidates = await Property.find(stateFilter)
+        .select(RECOMMENDATION_CANDIDATE_PROJECTION)
+        .limit(candidatePoolLimit)
+        .lean();
+
+      for (const p of stateCandidates) {
+        if (!seenIds.has(String(p._id))) {
+          seenIds.add(String(p._id));
+          candidates.push(p);
+        }
+      }
+    }
+
+    // Strategy 5: Broad public-property fallback if still 0 candidates
+    if (candidates.length === 0) {
+      const broadFilter = {
+        ...publicFilter,
+        _id: { $nin: Array.from(seenIds) },
+      };
+
+      const broadCandidates = await Property.find(broadFilter)
+        .select(RECOMMENDATION_CANDIDATE_PROJECTION)
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(candidatePoolLimit)
+        .lean();
+
+      for (const p of broadCandidates) {
+        if (!seenIds.has(String(p._id))) {
+          seenIds.add(String(p._id));
+          candidates.push(p);
+        }
+      }
+    }
+  }
+
+  // Compute proximity for each candidate without population or URL signing
   const withProximity = candidates.map(cand => {
     const prox = getProximityDetails(target, cand);
-    const resolved = resolvePropertyUrls(cand, req);
-    if (!resolved.manager && resolved.owner) {
-      resolved.manager = resolved.owner;
-    }
     return {
-      ...resolved,
+      cand,
       distanceKm: prox.distanceKm,
       distanceText: prox.distanceText,
       proximityBadge: prox.proximityBadge,
       scope: prox.scope,
       hasPreciseDistance: prox.hasPreciseDistance,
-      location: cand.location || (prox.coords ? { lat: prox.coords.lat, lng: prox.coords.lng } : null)
+      coords: prox.coords
     };
   });
 
-  // Sort strategy:
+  // Deterministic sorting strategy:
   // 1. Properties with precise distance (ascending distance)
   // 2. Properties in the same city (fallback)
   // 3. Properties in the same state
+  // 4. Deterministic tie-breakers: recency, then _id
+  const targetCityLower = (target.city || '').trim().toLowerCase();
+  const targetStateLower = (target.state || '').trim().toLowerCase();
+
   withProximity.sort((a, b) => {
     if (a.distanceKm !== null && b.distanceKm !== null) {
-      return a.distanceKm - b.distanceKm;
+      const diff = a.distanceKm - b.distanceKm;
+      if (Math.abs(diff) > 0.001) return diff;
+    } else if (a.distanceKm !== null) {
+      return -1;
+    } else if (b.distanceKm !== null) {
+      return 1;
     }
-    if (a.distanceKm !== null) return -1;
-    if (b.distanceKm !== null) return 1;
 
     // Check same city
-    const aSameCity = Boolean(target.city && a.city && target.city.toLowerCase() === a.city.toLowerCase());
-    const bSameCity = Boolean(target.city && b.city && target.city.toLowerCase() === b.city.toLowerCase());
+    const aCityLower = (a.cand.city || '').trim().toLowerCase();
+    const bCityLower = (b.cand.city || '').trim().toLowerCase();
+    const aSameCity = Boolean(targetCityLower && aCityLower && targetCityLower === aCityLower);
+    const bSameCity = Boolean(targetCityLower && bCityLower && targetCityLower === bCityLower);
     if (aSameCity && !bSameCity) return -1;
     if (!aSameCity && bSameCity) return 1;
 
-    return 0;
+    // Check same state
+    const aStateLower = (a.cand.state || '').trim().toLowerCase();
+    const bStateLower = (b.cand.state || '').trim().toLowerCase();
+    const aSameState = Boolean(targetStateLower && aStateLower && targetStateLower === aStateLower);
+    const bSameState = Boolean(targetStateLower && bStateLower && targetStateLower === bStateLower);
+    if (aSameState && !bSameState) return -1;
+    if (!aSameState && bSameState) return 1;
+
+    // Deterministic tie-breaker 1: recency
+    const aTime = a.cand.createdAt ? new Date(a.cand.createdAt).getTime() : 0;
+    const bTime = b.cand.createdAt ? new Date(b.cand.createdAt).getTime() : 0;
+    if (bTime !== aTime) return bTime - aTime;
+
+    // Deterministic tie-breaker 2: _id string comparison
+    return String(b.cand._id).localeCompare(String(a.cand._id));
   });
 
   // Filter out candidates that are absurdly far away (> maxRadiusKm) if precise distance is known
-  const filtered = withProximity.filter(item => {
+  const topSelected = withProximity.filter(item => {
     if (item.distanceKm !== null) {
       return item.distanceKm <= maxRadiusKm;
     }
     return true;
   }).slice(0, limit);
 
+  // Phase 2: Deferred population and URL signing for final selected recommendations ONLY
+  let finalResults = [];
+  if (topSelected.length > 0) {
+    const selectedIds = topSelected.map(item => item.cand._id);
+    const populatedDocs = await Property.find({ _id: { $in: selectedIds } })
+      .populate('owner', 'firstName lastName email phone avatar role isTest isInternal')
+      .populate('manager', 'firstName lastName email phone avatar role isTest isInternal')
+      .populate({
+        path: 'leases',
+        select: 'status endDate',
+        match: { status: 'active' }
+      })
+      .populate('activeLease');
+
+    const docMap = new Map(populatedDocs.map(doc => [String(doc._id), doc]));
+
+    finalResults = topSelected.map(item => {
+      const fullDoc = docMap.get(String(item.cand._id));
+      if (!fullDoc) return null;
+      const resolved = resolvePropertyUrls(fullDoc, req);
+      if (!resolved.manager && resolved.owner) {
+        resolved.manager = resolved.owner;
+      }
+      return {
+        ...sanitizePropertyDTO(resolved, req),
+        distanceKm: item.distanceKm,
+        distanceText: item.distanceText,
+        proximityBadge: item.proximityBadge,
+        scope: item.scope,
+        hasPreciseDistance: item.hasPreciseDistance,
+        location: fullDoc.location || (item.coords ? { lat: item.coords.lat, lng: item.coords.lng } : null)
+      };
+    }).filter(Boolean);
+  }
+
   let scopeLabel = `Homes near ${target.name}`;
-  if (filtered.length > 0) {
-    if (filtered[0].distanceKm !== null && filtered[0].distanceKm <= 5) {
+  if (finalResults.length > 0) {
+    if (finalResults[0].distanceKm !== null && finalResults[0].distanceKm <= 5) {
       scopeLabel = 'Homes within 5 km';
     } else if (target.city) {
       scopeLabel = `Homes in ${target.city}`;
@@ -859,9 +1412,9 @@ export const getNearbyProperties = asyncHandler(async (req, res) => {
       rentAmount: target.rentAmount,
       type: target.type
     },
-    count: filtered.length,
+    count: finalResults.length,
     scopeLabel,
-    data: filtered,
+    data: finalResults,
   });
 });
 
@@ -871,9 +1424,12 @@ export const getNearbyProperties = asyncHandler(async (req, res) => {
 // ══════════════════════════════════════════════════════════════════════════════
 export const getSimilarProperties = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const limit = Math.min(20, Math.max(1, Number(req.query.limit) || 6));
+  const limit = Math.min(20, Math.max(1, Math.floor(Number(req.query.limit)) || 6));
 
-  const target = await Property.findById(id);
+  // Bounded candidate pool limit (strictly sanitized positive integer, default 100, max 200)
+  const candidatePoolLimit = normalizeCandidateLimit(req.query.candidateLimit, limit);
+
+  const target = await Property.findById(id).lean();
   if (!target) {
     throw new AppError('Property not found', 404);
   }
@@ -881,41 +1437,204 @@ export const getSimilarProperties = asyncHandler(async (req, res) => {
   // Apply authoritative public property visibility filter excluding target property
   const publicFilter = await getPublicPropertyFilter({ _id: { $ne: target._id } });
 
-  const candidates = await Property.find(publicFilter)
-    .populate('owner', 'firstName lastName email phone avatar role isTest isInternal')
-    .populate('manager', 'firstName lastName email phone avatar role isTest isInternal')
-    .populate({
-      path: 'leases',
-      select: 'status endDate',
-      match: { status: 'active' }
-    })
-    .populate('activeLease');
+  const candidates = [];
+  const seenIds = new Set([String(target._id)]);
+  const targetCity = target.city?.trim();
+  const targetState = target.state?.trim();
+  const targetType = target.type;
+  const targetRent = Number(target.rentAmount) || 0;
 
-  // Compute similarity score for each candidate
+  // Tier 1: Same city AND same property type (highest similarity signal)
+  let remainingSlots = candidatePoolLimit - candidates.length;
+  if (remainingSlots > 0 && targetCity && targetType) {
+    const tier1Filter = {
+      ...publicFilter,
+      _id: { $nin: Array.from(seenIds) },
+      city: { $regex: `^${escapeRegex(targetCity)}$`, $options: 'i' },
+      type: targetType,
+    };
+    const tier1 = await Property.find(tier1Filter)
+      .select(RECOMMENDATION_CANDIDATE_PROJECTION)
+      .limit(remainingSlots)
+      .lean();
+
+    for (const p of tier1) {
+      if (!seenIds.has(String(p._id))) {
+        seenIds.add(String(p._id));
+        candidates.push(p);
+      }
+    }
+  }
+
+  // Tier 2: Same city (different type)
+  remainingSlots = candidatePoolLimit - candidates.length;
+  if (remainingSlots > 0 && targetCity) {
+    const tier2Filter = {
+      ...publicFilter,
+      _id: { $nin: Array.from(seenIds) },
+      city: { $regex: `^${escapeRegex(targetCity)}$`, $options: 'i' },
+    };
+    const tier2 = await Property.find(tier2Filter)
+      .select(RECOMMENDATION_CANDIDATE_PROJECTION)
+      .limit(remainingSlots)
+      .lean();
+
+    for (const p of tier2) {
+      if (!seenIds.has(String(p._id))) {
+        seenIds.add(String(p._id));
+        candidates.push(p);
+      }
+    }
+  }
+
+  // Tier 3: Same property type with reasonable rent range (+-50%) across other regions
+  remainingSlots = candidatePoolLimit - candidates.length;
+  if (remainingSlots > 0 && targetType) {
+    const tier3Filter = {
+      ...publicFilter,
+      _id: { $nin: Array.from(seenIds) },
+      type: targetType,
+    };
+    if (targetRent > 0) {
+      tier3Filter.rentAmount = {
+        $gte: Math.max(0, Math.floor(targetRent * 0.5)),
+        $lte: Math.ceil(targetRent * 1.5),
+      };
+    }
+    const tier3 = await Property.find(tier3Filter)
+      .select(RECOMMENDATION_CANDIDATE_PROJECTION)
+      .limit(remainingSlots)
+      .lean();
+
+    for (const p of tier3) {
+      if (!seenIds.has(String(p._id))) {
+        seenIds.add(String(p._id));
+        candidates.push(p);
+      }
+    }
+  }
+
+  // Tier 4: Same state
+  remainingSlots = candidatePoolLimit - candidates.length;
+  if (remainingSlots > 0 && targetState) {
+    const tier4Filter = {
+      ...publicFilter,
+      _id: { $nin: Array.from(seenIds) },
+      state: { $regex: `^${escapeRegex(targetState)}$`, $options: 'i' },
+    };
+    const tier4 = await Property.find(tier4Filter)
+      .select(RECOMMENDATION_CANDIDATE_PROJECTION)
+      .limit(remainingSlots)
+      .lean();
+
+    for (const p of tier4) {
+      if (!seenIds.has(String(p._id))) {
+        seenIds.add(String(p._id));
+        candidates.push(p);
+      }
+    }
+  }
+
+  // Tier 5: Existing broad public-property fallback when insufficient candidates exist
+  remainingSlots = candidatePoolLimit - candidates.length;
+  if (remainingSlots > 0) {
+    const tier5Filter = {
+      ...publicFilter,
+      _id: { $nin: Array.from(seenIds) },
+    };
+    const tier5 = await Property.find(tier5Filter)
+      .select(RECOMMENDATION_CANDIDATE_PROJECTION)
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(remainingSlots)
+      .lean();
+
+    for (const p of tier5) {
+      if (!seenIds.has(String(p._id))) {
+        seenIds.add(String(p._id));
+        candidates.push(p);
+      }
+    }
+  }
+
+  // Compute similarity score for each candidate without population or URL signing
   const scoredCandidates = candidates.map(cand => {
     const { score, matchReasons } = calculateSimilarityScore(target, cand);
-    const resolved = resolvePropertyUrls(cand, req);
-    if (!resolved.manager && resolved.owner) {
-      resolved.manager = resolved.owner;
-    }
     return {
-      ...resolved,
+      cand,
       matchScore: score,
       matchPercentage: `${score}%`,
       matchReasons
     };
   });
 
-  // Sort by match score descending
-  scoredCandidates.sort((a, b) => b.matchScore - a.matchScore);
+  // Deterministic sorting strategy:
+  // 1. Match score descending
+  // 2. Tie-breaker 1: rent difference relative to target (closer rent wins)
+  // 3. Tie-breaker 2: recency (newer property first)
+  // 4. Tie-breaker 3: deterministic string comparison of _id
+  const tRent = Number(target.rentAmount || 0);
+
+  scoredCandidates.sort((a, b) => {
+    if (b.matchScore !== a.matchScore) {
+      return b.matchScore - a.matchScore;
+    }
+    // Tie-breaker 1: rent proximity
+    if (tRent > 0) {
+      const aRentDiff = Math.abs(Number(a.cand.rentAmount || 0) - tRent);
+      const bRentDiff = Math.abs(Number(b.cand.rentAmount || 0) - tRent);
+      if (aRentDiff !== bRentDiff) {
+        return aRentDiff - bRentDiff;
+      }
+    }
+    // Tie-breaker 2: recency
+    const aTime = a.cand.createdAt ? new Date(a.cand.createdAt).getTime() : 0;
+    const bTime = b.cand.createdAt ? new Date(b.cand.createdAt).getTime() : 0;
+    if (bTime !== aTime) {
+      return bTime - aTime;
+    }
+    // Tie-breaker 3: _id string comparison
+    return String(b.cand._id).localeCompare(String(a.cand._id));
+  });
 
   const topMatches = scoredCandidates.slice(0, limit);
+
+  // Phase 2: Deferred population and URL signing for final selected recommendations ONLY
+  let finalResults = [];
+  if (topMatches.length > 0) {
+    const selectedIds = topMatches.map(m => m.cand._id);
+    const populatedDocs = await Property.find({ _id: { $in: selectedIds } })
+      .populate('owner', 'firstName lastName email phone avatar role isTest isInternal')
+      .populate('manager', 'firstName lastName email phone avatar role isTest isInternal')
+      .populate({
+        path: 'leases',
+        select: 'status endDate',
+        match: { status: 'active' }
+      })
+      .populate('activeLease');
+
+    const docMap = new Map(populatedDocs.map(doc => [String(doc._id), doc]));
+
+    finalResults = topMatches.map(m => {
+      const fullDoc = docMap.get(String(m.cand._id));
+      if (!fullDoc) return null;
+      const resolved = resolvePropertyUrls(fullDoc, req);
+      if (!resolved.manager && resolved.owner) {
+        resolved.manager = resolved.owner;
+      }
+      return {
+        ...sanitizePropertyDTO(resolved, req),
+        matchScore: m.matchScore,
+        matchPercentage: m.matchPercentage,
+        matchReasons: m.matchReasons
+      };
+    }).filter(Boolean);
+  }
 
   res.status(200).json({
     success: true,
     targetId: target._id,
-    count: topMatches.length,
-    data: topMatches,
+    count: finalResults.length,
+    data: finalResults,
   });
 });
 
@@ -934,24 +1653,105 @@ export const verifyPropertyByToken = asyncHandler(async (req, res) => {
 export const getPropertyQrPass = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { leaseId } = req.query;
-  const Lease = (await import('../models/Lease.js')).default;
-  const { getOrCreatePropertyQr } = await import('../services/propertyQrService.js');
 
+  const userId = getAuthenticatedUserId(req);
+  if (!userId) {
+    throw new AppError('Authentication required', 401);
+  }
+
+  const property = await Property.findById(id);
+  if (!property) {
+    throw new AppError('Property not found', 404);
+  }
+
+  const reqUser = req.user;
+  const isSuperAdmin = reqUser?.isSuperAdmin === true || reqUser?.role === 'super_admin';
+  const isAdmin = isSuperAdmin || reqUser?.role === 'admin';
+  const isManagerRole = reqUser?.role === 'manager';
+  const isTenant = isTenantRole(reqUser);
+
+  const now = new Date();
   let targetLease = null;
-  if (leaseId) {
-    targetLease = await Lease.findById(leaseId);
-  }
-  if (!targetLease) {
-    targetLease = await Lease.findOne({
-      property: id,
-      status: { $in: ['active', 'pending'] }
-    });
-  }
-  if (!targetLease) {
-    throw new AppError('No eligible lease found for this property', 404);
+
+  if (isAdmin) {
+    if (leaseId) {
+      targetLease = await Lease.findOne({
+        _id: leaseId,
+        property: property._id,
+        status: 'active',
+        endDate: { $gt: now },
+      });
+    } else {
+      targetLease = await Lease.findOne({
+        property: property._id,
+        status: 'active',
+        endDate: { $gt: now },
+      }).sort({ startDate: -1 });
+    }
+    if (!targetLease) {
+      throw new AppError('No active lease found for this property', 404);
+    }
+  } else if (isManagerRole) {
+    const isOwnerOrMgr = (await isManagerPropertyOwner(property._id, userId)) ||
+      String(property.owner?._id || property.owner) === String(userId) ||
+      String(property.manager?._id || property.manager) === String(userId);
+
+    if (!isOwnerOrMgr) {
+      throw new AppError('Forbidden: You are not authorized to generate a gate pass for this property', 403);
+    }
+
+    if (leaseId) {
+      targetLease = await Lease.findOne({
+        _id: leaseId,
+        property: property._id,
+        status: 'active',
+        endDate: { $gt: now },
+      });
+    } else {
+      targetLease = await Lease.findOne({
+        property: property._id,
+        status: 'active',
+        endDate: { $gt: now },
+      }).sort({ startDate: -1 });
+    }
+    if (!targetLease) {
+      throw new AppError('No active lease found for this property', 404);
+    }
+  } else if (isTenant) {
+    const { tenant } = await getAuthenticatedTenant(req);
+    if (!tenant) {
+      throw new AppError('Forbidden: Active tenant record required to request gate pass', 403);
+    }
+
+    if (leaseId) {
+      targetLease = await Lease.findOne({
+        _id: leaseId,
+        property: property._id,
+        tenant: tenant._id,
+        status: 'active',
+        endDate: { $gt: now },
+      });
+      if (!targetLease) {
+        throw new AppError('Forbidden: You do not have an active lease for this property', 403);
+      }
+    } else {
+      targetLease = await Lease.findOne({
+        property: property._id,
+        tenant: tenant._id,
+        status: 'active',
+        endDate: { $gt: now },
+      }).sort({ startDate: -1 });
+      if (!targetLease) {
+        throw new AppError('Forbidden: You do not have an active lease for this property', 403);
+      }
+    }
+  } else {
+    throw new AppError('Forbidden: You are not authorized to generate gate passes', 403);
   }
 
-  const origin = req.headers.origin || `${req.protocol}://${req.get('host')}`;
+  const { getOrCreatePropertyQr } = await import('../services/propertyQrService.js');
+  const host = typeof req.get === 'function' ? req.get('host') : (req.headers?.host || 'localhost:5000');
+  const origin = req.headers?.origin || `${req.protocol || 'http'}://${host}`;
   const qrData = await getOrCreatePropertyQr(targetLease._id, origin);
   res.status(200).json({ success: true, data: qrData });
 });
@@ -980,6 +1780,8 @@ export const getPropertyNavigation = asyncHandler(async (req, res) => {
   // Manager / Admin / Owner Access Override
   const isManagerOrOwner =
     userRole === 'admin' ||
+    userRole === 'super_admin' ||
+    req.user?.isSuperAdmin === true ||
     userRole === 'manager' ||
     (property.manager && String(property.manager) === String(userId)) ||
     (property.owner && String(property.owner) === String(userId));
@@ -990,18 +1792,25 @@ export const getPropertyNavigation = asyncHandler(async (req, res) => {
   let timeSlot = null;
 
   if (!isAuthorized) {
-    // 1. Check for Approved Visit Request
-    const approvedVisit = await PropertyVisit.findOne({
+    // 1. Check for Approved Visit Request (must not be expired)
+    const approvedVisits = await PropertyVisit.find({
       property: property._id,
       tenant: userId,
       status: 'approved'
     }).sort({ updatedAt: -1 });
 
-    if (approvedVisit) {
+    const activeVisit = approvedVisits.find(v => !isSlotExpired({
+      slotStartTime: v.slotStartTime,
+      visitDate: v.visitDate,
+      timeSlot: v.timeSlot,
+      timezone: v.timezone
+    }));
+
+    if (activeVisit) {
       isAuthorized = true;
       reason = 'visit_approved';
-      approvedDate = approvedVisit.visitDate;
-      timeSlot = approvedVisit.timeSlot;
+      approvedDate = activeVisit.visitDate;
+      timeSlot = activeVisit.timeSlot;
     }
   }
 

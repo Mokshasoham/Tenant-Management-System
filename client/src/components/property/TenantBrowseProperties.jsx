@@ -11,6 +11,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { cn } from '../../utils/cn';
 import useAuthStore from '../../context/authStore';
 import { useTheme } from '../../context/ThemeContext';
+import { useLanguage } from '../../context/LanguageContext';
 import { getDisplayStatus, resolveMediaUrl, DEFAULT_PLACEHOLDER_SVG } from '../../utils/propertyHelper';
 import handleViewPropertyNavigation from '../../utils/propertyNavigationHelper';
 
@@ -43,10 +44,10 @@ class MapErrorBoundary extends React.Component {
 }
 
 const SORT_OPTIONS = [
-    { value: 'newest', label: 'Newest First' },
-    { value: 'price_asc', label: 'Price: Low to High' },
-    { value: 'price_desc', label: 'Price: High to Low' },
-    { value: 'rating', label: 'Top Rated' },
+    { value: 'newest', key: 'property.sortNewest', label: 'Newest First' },
+    { value: 'price_asc', key: 'property.sortPriceLowHigh', label: 'Price: Low to High' },
+    { value: 'price_desc', key: 'property.sortPriceHighLow', label: 'Price: High to Low' },
+    { value: 'rating', key: 'property.sortRating', label: 'Top Rated' },
 ];
 
 /**
@@ -119,6 +120,7 @@ function matchesSearch(property, query) {
 // ══════════════════════════════════════════
 export function TenantBrowseProperties() {
     const navigate = useNavigate();
+    const { t, formatCurrency, formatNumber } = useLanguage();
     const [searchParams, setSearchParams] = useSearchParams();
     const user = useAuthStore((state) => state.user);
 
@@ -368,14 +370,14 @@ export function TenantBrowseProperties() {
                     {/* Title & Dynamic Count */}
                     <div className="flex-[2] min-w-[200px]">
                         <h1 className="text-2xl font-black text-foreground mb-0.5 flex items-center gap-2">
-                            🏠 Find a Home
+                            🏠 {t('nav.browse', 'Find a Home')}
                         </h1>
                         <p className="text-xs text-muted-foreground/70 font-bold">
                             {loading
-                                ? 'Searching…'
-                                : `${filteredProperties.length} ${
-                                      filteredProperties.length === 1 ? 'property' : 'properties'
-                                  } available`}
+                                ? t('common.loading', 'Searching…')
+                                : `${formatNumber(filteredProperties.length)} ${
+                                      filteredProperties.length === 1 ? t('property.property', 'property') : t('property.properties', 'properties')
+                                  } ${t('property.available', 'available')}`}
                         </p>
                     </div>
 
@@ -385,14 +387,14 @@ export function TenantBrowseProperties() {
                         <input
                             value={search}
                             onChange={(e) => handleSearchChange(e.target.value)}
-                            placeholder="Search name, city, locality…"
+                            placeholder={t('common.searchPlaceholder', 'Search name, city, locality…')}
                             className={cn(inputClass, "pl-11")}
                         />
                         {search && (
                             <button
                                 type="button"
                                 onClick={() => handleSearchChange('')}
-                                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground/50 hover:text-foreground"
+                                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground/50 hover:text-foreground cursor-pointer"
                             >
                                 <X className="w-3.5 h-3.5" />
                             </button>
@@ -408,7 +410,7 @@ export function TenantBrowseProperties() {
                         >
                             {SORT_OPTIONS.map((o) => (
                                 <option key={o.value} value={o.value} className="bg-card">
-                                    {o.label}
+                                    {t(o.key, o.label)}
                                 </option>
                             ))}
                         </select>
@@ -428,7 +430,7 @@ export function TenantBrowseProperties() {
                         )}
                     >
                         <SlidersHorizontal className="w-4 h-4" />
-                        <span>Filters</span>
+                        <span>{t('common.filter', 'Filters')}</span>
                         {activeDrawerCount > 0 && (
                             <span className="flex items-center justify-center w-5 h-5 rounded-full bg-primary text-white text-[10px] font-black">
                                 {activeDrawerCount}
@@ -439,8 +441,8 @@ export function TenantBrowseProperties() {
                     {/* Grid / Map View Mode Toggle */}
                     <div className="flex bg-muted p-1.5 rounded-2xl border border-border shadow-inner">
                         {[
-                            { mode: 'grid', icon: LayoutGrid, label: 'Grid' },
-                            { mode: 'map', icon: Map, label: 'Map' },
+                            { mode: 'grid', icon: LayoutGrid, label: t('property.gridView', 'Grid') },
+                            { mode: 'map', icon: Map, label: t('property.mapView', 'Map') },
                         ].map(({ mode, icon: Icon, label }) => (
                             <button
                                 key={mode}
@@ -472,7 +474,7 @@ export function TenantBrowseProperties() {
                             <div className="p-5 rounded-[1.75rem] bg-card border border-border grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4 transition-colors shadow-sm">
                                 <div>
                                     <label className="block text-[9px] font-black text-muted-foreground/50 uppercase tracking-[0.2em] mb-1.5 ml-1">
-                                        Country
+                                        {t('property.country', 'Country')}
                                     </label>
                                     <input
                                         type="text"
@@ -486,7 +488,7 @@ export function TenantBrowseProperties() {
                                 </div>
                                 <div>
                                     <label className="block text-[9px] font-black text-muted-foreground/50 uppercase tracking-[0.2em] mb-1.5 ml-1">
-                                        Min Price (₹)
+                                        {t('property.minPrice', 'Min Price (₹)')}
                                     </label>
                                     <input
                                         type="number"
@@ -500,7 +502,7 @@ export function TenantBrowseProperties() {
                                 </div>
                                 <div>
                                     <label className="block text-[9px] font-black text-muted-foreground/50 uppercase tracking-[0.2em] mb-1.5 ml-1">
-                                        Max Price (₹)
+                                        {t('property.maxPrice', 'Max Price (₹)')}
                                     </label>
                                     <input
                                         type="number"
@@ -514,7 +516,7 @@ export function TenantBrowseProperties() {
                                 </div>
                                 <div>
                                     <label className="block text-[9px] font-black text-muted-foreground/50 uppercase tracking-[0.2em] mb-1.5 ml-1">
-                                        Bedrooms
+                                        {t('property.bedrooms', 'Bedrooms')}
                                     </label>
                                     <input
                                         type="number"
@@ -528,7 +530,7 @@ export function TenantBrowseProperties() {
                                 </div>
                                 <div>
                                     <label className="block text-[9px] font-black text-muted-foreground/50 uppercase tracking-[0.2em] mb-1.5 ml-1">
-                                        Furnishing
+                                        {t('property.furnishing', 'Furnishing')}
                                     </label>
                                     <select
                                         value={drawerFilters.furnishing}
@@ -537,10 +539,10 @@ export function TenantBrowseProperties() {
                                         }
                                         className={cn(inputClass, "h-10 text-xs px-3 appearance-none cursor-pointer")}
                                     >
-                                        <option value="" className="bg-card">Any</option>
-                                        <option value="furnished" className="bg-card">Furnished</option>
-                                        <option value="semi-furnished" className="bg-card">Semi-Furnished</option>
-                                        <option value="unfurnished" className="bg-card">Unfurnished</option>
+                                        <option value="" className="bg-card">{t('common.any', 'Any')}</option>
+                                        <option value="furnished" className="bg-card">{t('property.furnished', 'Furnished')}</option>
+                                        <option value="semi-furnished" className="bg-card">{t('property.semiFurnished', 'Semi-Furnished')}</option>
+                                        <option value="unfurnished" className="bg-card">{t('property.unfurnished', 'Unfurnished')}</option>
                                     </select>
                                 </div>
 
@@ -558,7 +560,7 @@ export function TenantBrowseProperties() {
                                         }
                                         className="h-10 px-4 w-full rounded-xl border border-rose-500/20 bg-rose-500/5 text-rose-500 font-black text-xs uppercase tracking-widest hover:bg-rose-500 hover:text-white transition-all cursor-pointer"
                                     >
-                                        Reset Drawer
+                                        {t('property.resetDrawer', 'Reset Drawer')}
                                     </button>
                                 </div>
                             </div>
@@ -576,7 +578,7 @@ export function TenantBrowseProperties() {
                         ) : filteredProperties.length === 0 ? (
                             <div className="col-span-full py-20 flex flex-col items-center justify-center bg-card border border-dashed border-border rounded-[2.5rem] text-center p-6 space-y-4">
                                 <div className="text-6xl mb-2 grayscale opacity-40">🏠</div>
-                                <h3 className="text-xl font-black text-foreground">No properties found</h3>
+                                <h3 className="text-xl font-black text-foreground">{t('property.noPropertiesFound', 'No properties found')}</h3>
                                 <p className="text-muted-foreground text-xs max-w-sm">
                                     {typeFilter === 'land'
                                         ? 'There are currently no available land listings matching your selected criteria.'
@@ -588,7 +590,7 @@ export function TenantBrowseProperties() {
                                     className="px-6 py-2.5 rounded-2xl bg-primary text-primary-foreground font-black text-xs uppercase tracking-wider hover:opacity-90 transition-all shadow-md cursor-pointer flex items-center gap-2"
                                 >
                                     <RotateCcw className="w-3.5 h-3.5" />
-                                    <span>Clear Filters</span>
+                                    <span>{t('common.clearFilters', 'Clear Filters')}</span>
                                 </button>
                             </div>
                         ) : (
@@ -653,10 +655,8 @@ export function TenantBrowseProperties() {
                             <div className="sticky top-0 bg-background/80 backdrop-blur-md py-2 z-10 flex items-center justify-between px-2 border-b border-border/40">
                                 <p className="text-[10px] font-black uppercase tracking-[0.25em] text-muted-foreground">
                                     {loading
-                                        ? '⏳ Searching…'
-                                        : `${filteredProperties.length} ${
-                                              filteredProperties.length === 1 ? 'result' : 'results'
-                                          } in area`}
+                                        ? t('common.loading', '⏳ Searching…')
+                                        : t('property.resultsInArea', '{{count}} in area', { count: filteredProperties.length })}
                                 </p>
                                 {(typeFilter || stateFilter || cityFilter || search) && (
                                     <button
@@ -665,7 +665,7 @@ export function TenantBrowseProperties() {
                                         className="text-[10px] font-black uppercase text-rose-500 hover:underline flex items-center gap-1 cursor-pointer"
                                     >
                                         <RotateCcw className="w-3 h-3" />
-                                        <span>Reset</span>
+                                        <span>{t('common.reset', 'Reset')}</span>
                                     </button>
                                 )}
                             </div>
@@ -731,14 +731,14 @@ export function TenantBrowseProperties() {
                         >
                             <Scale className="w-5 h-5 text-white flex-shrink-0" />
                             <span className="text-white font-black text-sm whitespace-nowrap">
-                                {compareList.length} propert{compareList.length > 1 ? 'ies' : 'y'} selected
+                                {t('property.propertiesSelected', '{{count}} properties selected', { count: compareList.length })}
                             </span>
                             <button
                                 type="button"
                                 onClick={() => navigate('/compare', { state: { compareList } })}
                                 className="px-5 py-2 rounded-xl bg-white text-primary font-black text-xs uppercase tracking-widest hover:bg-blue-50 transition-all shadow-md cursor-pointer"
                             >
-                                Compare Now →
+                                {t('property.compareNow', 'Compare Now →')}
                             </button>
                             <button
                                 type="button"

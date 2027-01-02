@@ -7,6 +7,7 @@
 
 import { IEmailProvider, createDeliveryResult } from './IEmailProvider.js';
 import logger from '../../../platform/logging/logger.js';
+import { validateSandboxRecipientPolicy, maskEmailForLog } from '../../../services/emailProvider.js';
 
 export class SimulatedEmailProvider extends IEmailProvider {
   constructor(options = {}) {
@@ -18,7 +19,26 @@ export class SimulatedEmailProvider extends IEmailProvider {
     const startTime = Date.now();
     const { to, subject, attachments = [], metadata = {} } = options;
 
-    const recipientStr = Array.isArray(to) ? to.join(', ') : String(to || '');
+    const recipientCheck = validateSandboxRecipientPolicy(to, {
+      nodeEnv: process.env.NODE_ENV,
+      appEnv: process.env.APP_ENV,
+    });
+    if (!recipientCheck.allowed) {
+      logger.warn(`[SimulatedEmailProvider] Blocked simulated email to ${maskEmailForLog(to)} [${recipientCheck.code}]`);
+      return createDeliveryResult({
+        success: false,
+        provider: this.name,
+        latencyMs: Date.now() - startTime,
+        error: {
+          code: recipientCheck.code,
+          message: recipientCheck.reason,
+        },
+      });
+    }
+
+    const recipientStr = recipientCheck.sandboxMode && recipientCheck.normalizedRecipients?.length
+      ? maskEmailForLog(recipientCheck.normalizedRecipients)
+      : (Array.isArray(to) ? to.join(', ') : String(to || ''));
 
     logger.info(`[SimulatedEmailProvider] Dispatching simulated email to ${recipientStr}`, {
       subject,

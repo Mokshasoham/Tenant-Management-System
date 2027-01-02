@@ -1,5 +1,8 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
+import useAuthStore from '../../../../context/authStore';
+import { useLanguage } from '../../../../context/LanguageContext';
+import { resolveNotificationDestination } from '../utils/notificationNavigation';
 import {
     CheckCircle2,
     Trash2,
@@ -44,31 +47,31 @@ function getCategoryIcon(category) {
     }
 }
 
-function getPriorityBadge(priority) {
+function getPriorityBadge(priority, t = (k, f) => f) {
     switch (priority) {
         case 'critical':
             return (
                 <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-rose-100 dark:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-500/30">
-                    <AlertTriangle className="mr-1 w-3 h-3" /> Critical
+                    <AlertTriangle className="mr-1 w-3 h-3" /> {t('notification.priorityCritical', 'Critical')}
                 </span>
             );
         case 'high':
             return (
                 <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 dark:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-500/30">
-                    High
+                    {t('notification.priorityHigh', 'High')}
                 </span>
             );
         case 'medium':
             return (
                 <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-500/20">
-                    Medium
+                    {t('notification.priorityMedium', 'Medium')}
                 </span>
             );
         case 'low':
         default:
             return (
                 <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-normal bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700/50">
-                    Low
+                    {t('notification.priorityLow', 'Low')}
                 </span>
             );
     }
@@ -79,9 +82,15 @@ export function NotificationItem({
     isSelected = false,
     onToggleSelect,
     onMarkAsRead,
-    onDelete
+    onDelete,
+    onClose
 }) {
     const navigate = useNavigate();
+    const user = useAuthStore((state) => state.user);
+    const { t, formatRelativeTime } = useLanguage();
+    const isNavigatingRef = useRef(false);
+
+    const destination = resolveNotificationDestination(notification, user?.role);
 
     const handleCardClick = (e) => {
         if (e.target.closest('.action-button') || e.target.closest('.item-checkbox')) return;
@@ -90,12 +99,18 @@ export function NotificationItem({
             onMarkAsRead(notification.id);
         }
 
-        if (notification.actionUrl) {
-            if (notification.actionUrl.startsWith('http')) {
-                window.open(notification.actionUrl, '_blank', 'noopener,noreferrer');
-            } else {
-                navigate(notification.actionUrl);
+        if (destination) {
+            if (isNavigatingRef.current) return;
+            isNavigatingRef.current = true;
+            setTimeout(() => {
+                isNavigatingRef.current = false;
+            }, 500);
+
+            if (onClose) {
+                onClose();
             }
+
+            navigate(destination);
         }
     };
 
@@ -133,12 +148,31 @@ export function NotificationItem({
                     <div className="flex items-center justify-between gap-2 mb-1">
                         <div className="flex items-center space-x-2 flex-wrap gap-y-1">
                             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-400">
-                                {CATEGORY_LABELS[notification.category] || notification.category}
+                                {(() => {
+                                    const catKeyMap = {
+                                        renewal: 'catRenewal',
+                                        lease: 'catLease',
+                                        booking: 'catBooking',
+                                        billing: 'catBilling',
+                                        payments: 'catPayments',
+                                        maintenance: 'catMaintenance',
+                                        'move-out': 'catMoveOut',
+                                        inspection: 'catInspection',
+                                        deposit_settlement: 'catDepositSettlement',
+                                        documents: 'catDocuments',
+                                        messages: 'catMessages',
+                                        announcements: 'catAnnouncements',
+                                        security: 'catSecurity',
+                                        system: 'catSystem'
+                                    };
+                                    const mappedKey = catKeyMap[notification.category];
+                                    return mappedKey ? t(`notification.${mappedKey}`, CATEGORY_LABELS[notification.category] || notification.category) : (CATEGORY_LABELS[notification.category] || notification.category);
+                                })()}
                             </span>
-                            {getPriorityBadge(notification.priority)}
+                            {getPriorityBadge(notification.priority, t)}
                             {!notification.isRead && (
                                 <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500 text-white tracking-wide uppercase">
-                                    New
+                                    {t('notification.badgeNew', 'New')}
                                 </span>
                             )}
                         </div>
@@ -160,9 +194,12 @@ export function NotificationItem({
                     </p>
 
                     {/* Footer Meta & Deep Link */}
-                    {notification.actionUrl && (
-                        <div className="inline-flex items-center text-xs font-medium text-indigo-500 dark:text-indigo-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-300 transition-colors">
-                            <span>View details</span>
+                    {destination && (
+                        <div
+                            onClick={handleCardClick}
+                            className="inline-flex items-center text-xs font-medium text-indigo-500 dark:text-indigo-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-300 transition-colors cursor-pointer"
+                        >
+                            <span>{t('notification.viewDetails', 'View details')}</span>
                             <ExternalLink className="ml-1 w-3 h-3" />
                         </div>
                     )}
@@ -173,7 +210,7 @@ export function NotificationItem({
                     {!notification.isRead && (
                         <button
                             onClick={() => onMarkAsRead && onMarkAsRead(notification.id)}
-                            title="Mark as read"
+                            title={t('notification.markAsRead', 'Mark as read')}
                             className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-500 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors"
                         >
                             <Check className="w-4 h-4" />
@@ -181,7 +218,7 @@ export function NotificationItem({
                     )}
                     <button
                         onClick={() => onDelete && onDelete(notification.id)}
-                        title="Delete notification"
+                        title={t('notification.delete', 'Delete notification')}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors"
                     >
                         <Trash2 className="w-4 h-4" />

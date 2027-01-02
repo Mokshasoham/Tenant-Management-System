@@ -14,6 +14,7 @@ const ALLOWED_ENTITY_TYPES = ['TENANT', 'MANAGER', 'PROPERTY', 'TECHNICIAN', 'VE
  */
 
 import { getAuthenticatedUserId, getManagerPropertyIds } from '../utils/managerHelper.js';
+import { verifyEntityVerificationAccess } from '../utils/verificationAuthHelper.js';
 
 // 1. GET /api/verifications (Admin Queue / Filtered List)
 export const getVerifications = asyncHandler(async (req, res) => {
@@ -54,20 +55,16 @@ export const getVerificationById = asyncHandler(async (req, res) => {
   }
 
   const verification = await verificationService.getVerificationById(id);
+  if (!verification) {
+    throw new AppError('Verification record not found', 404);
+  }
 
-  // Ownership Guard: Non-admin users can only view their own verification or their own managed properties
-  const requesterId = (req.user.userId || req.user._id || req.user.id).toString();
-  const isOwner = verification.entityId?.toString() === requesterId || verification.requestedBy?.toString() === requesterId;
-  const isAdmin = req.user.role === 'admin';
+  // Authoritative Entity Verification Access Guard (VULN-4E-09 & VULN-4E-10)
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
 
-  if (req.user.role === 'manager') {
-    const propIds = await getManagerPropertyIds(requesterId);
-    const isManagerEntity = isOwner || propIds.map(String).includes(verification.entityId?.toString());
-    if (!isManagerEntity) {
-      throw new AppError('Forbidden: Access denied to this verification record', 403);
-    }
-  } else if (!isOwner && !isAdmin) {
-    throw new AppError('Forbidden: You can only view your own verification records', 403);
+  if (!isAdmin) {
+    await verifyEntityVerificationAccess(req, verification.entityType, verification.entityId);
   }
 
   res.status(200).json({
@@ -93,7 +90,8 @@ export const initiateVerification = asyncHandler(async (req, res) => {
 
   // Permission Boundary: Non-admins can only initiate for themselves (unless initiating property they own/manage)
   const isSelf = targetEntityId.toString() === requesterId.toString();
-  const isAdmin = req.user.role === 'admin';
+  const isSuper = req.user.role === 'super_admin' || req.user.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user.role === 'admin';
   const isManager = req.user.role === 'manager';
 
   if (entityType.toUpperCase() === 'PROPERTY') {
@@ -283,7 +281,10 @@ export const getHistoryByEntity = asyncHandler(async (req, res) => {
     throw new AppError('Invalid entityId format', 400);
   }
 
-  const history = await verificationService.getHistoryByEntity(entityType.toUpperCase(), entityId);
+  // Authoritative Entity Verification Access Guard (VULN-4E-09)
+  await verifyEntityVerificationAccess(req, entityType.toUpperCase(), entityId);
+
+  const history = await verificationService.getHistoryByEntity(entityType.toUpperCase(), entityId, req.user);
 
   res.status(200).json({
     success: true,
@@ -306,7 +307,8 @@ export const getActivePropertyVerification = asyncHandler(async (req, res) => {
     throw new AppError('Property not found', 404);
   }
 
-  const isAdmin = req.user?.role === 'admin';
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
   const isManagerOrOwner =
     property.owner?.toString() === requesterId ||
     property.manager?.toString() === requesterId;
@@ -316,7 +318,7 @@ export const getActivePropertyVerification = asyncHandler(async (req, res) => {
   }
 
   // 2. Fetch latest verification record for this specific property
-  const verification = await verificationService.getLatestByEntity('PROPERTY', propertyId);
+  const verification = await verificationService.getLatestByEntity('PROPERTY', propertyId, req.user);
 
   res.status(200).json({
     success: true,
@@ -345,7 +347,6 @@ export const getActivePropertyVerification = asyncHandler(async (req, res) => {
 // 11c. GET /api/verifications/entity/:entityType/:entityId
 export const getLatestByEntity = asyncHandler(async (req, res) => {
   const { entityType, entityId } = req.params;
-  const requesterId = (req.user?.userId || req.user?._id || req.user?.id || '').toString();
 
   if (!ALLOWED_ENTITY_TYPES.includes(entityType.toUpperCase())) {
     throw new AppError(`Invalid entityType. Allowed: ${ALLOWED_ENTITY_TYPES.join(', ')}`, 400);
@@ -355,30 +356,10 @@ export const getLatestByEntity = asyncHandler(async (req, res) => {
     throw new AppError('Invalid entityId format', 400);
   }
 
-  if (entityType.toUpperCase() === 'PROPERTY') {
-    const property = await Property.findOne({ _id: entityId, isDeleted: false });
-    if (!property) {
-      throw new AppError('Property not found', 404);
-    }
-    const isAdmin = req.user?.role === 'admin';
-    const isManagerOrOwner =
-      property.owner?.toString() === requesterId ||
-      property.manager?.toString() === requesterId;
+  // Authoritative Entity Verification Access Guard (VULN-4E-09)
+  await verifyEntityVerificationAccess(req, entityType.toUpperCase(), entityId);
 
-    if (!isAdmin && !isManagerOrOwner) {
-      throw new AppError('Forbidden: Access denied to this property verification', 403);
-    }
-  }
-
-  if (entityType.toUpperCase() === 'TENANT') {
-    const isAdmin = req.user?.role === 'admin';
-    const isSelf = requesterId === entityId.toString();
-    if (!isAdmin && !isSelf) {
-      throw new AppError('Forbidden: Access denied to this tenant verification', 403);
-    }
-  }
-
-  const verification = await verificationService.getLatestByEntity(entityType.toUpperCase(), entityId);
+  const verification = await verificationService.getLatestByEntity(entityType.toUpperCase(), entityId, req.user);
 
   res.status(200).json({
     success: true,
@@ -390,14 +371,17 @@ export const getLatestByEntity = asyncHandler(async (req, res) => {
 export const getWidgetData = asyncHandler(async (req, res) => {
   const { profile, entityId } = req.params;
   const targetEntityId = entityId || req.user.userId || req.user._id || req.user.id;
-  const requesterId = (req.user?.userId || req.user?._id || req.user?.id || '').toString();
 
-  if (profile.toUpperCase() === 'TENANT') {
-    const isAdmin = req.user?.role === 'admin';
-    const isSelf = requesterId === targetEntityId.toString();
-    if (!isAdmin && !isSelf) {
-      throw new AppError('Forbidden: Access denied to this tenant widget data', 403);
-    }
+  if (!mongoose.Types.ObjectId.isValid(targetEntityId)) {
+    throw new AppError('Invalid entityId format', 400);
+  }
+
+  // Authoritative Widget Verification Access Guard
+  const isSuper = req.user?.role === 'super_admin' || req.user?.isSuperAdmin === true;
+  const isAdmin = isSuper || req.user?.role === 'admin';
+
+  if (!isAdmin) {
+    await verifyEntityVerificationAccess(req, profile.toUpperCase(), targetEntityId);
   }
 
   const widgetData = await verificationService.getWidgetData(profile, targetEntityId);
@@ -430,14 +414,15 @@ export const getWorkflows = asyncHandler(async (_req, res) => {
 
 // ── Phase 3.6.1 Identity Verification Handlers ─────────────────
 
-const checkVerificationAccess = (verification, user) => {
-  const requesterId = (user.userId || user._id || user.id).toString();
-  const isOwner = verification.entityId?.toString() === requesterId;
-  const isAdminOrManager = ['admin', 'manager'].includes(user.role);
-
-  if (!isOwner && !isAdminOrManager) {
-    throw new AppError('Forbidden: You can only access your own identity verification records', 403);
+const checkVerificationAccess = async (verification, user) => {
+  if (!verification) {
+    throw new AppError('Verification record not found', 404);
   }
+  const isSuper = user?.role === 'super_admin' || user?.isSuperAdmin === true;
+  const isAdmin = isSuper || user?.role === 'admin';
+  if (isAdmin) return true;
+
+  await verifyEntityVerificationAccess({ user }, verification.entityType, verification.entityId);
 };
 
 // 15. POST /api/verifications/:id/identity/start
@@ -450,7 +435,7 @@ export const startIdentityVerification = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const updated = await verificationService.verifyIdentity(id, req.body, requesterId);
 
@@ -471,7 +456,7 @@ export const verifyIdentity = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const updated = await verificationService.verifyIdentity(id, req.body, requesterId);
 
@@ -491,7 +476,7 @@ export const getIdentityStatus = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const identityStatus = await verificationService.getIdentityStatus(id);
 
@@ -511,7 +496,7 @@ export const retryIdentityVerification = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const updated = await verificationService.retryIdentityVerification(id, req.body, requesterId);
 
@@ -545,7 +530,9 @@ export const unlockIdentity = asyncHandler(async (req, res) => {
 
 const checkPropertyVerificationAccess = async (verification, user) => {
   const requesterId = (user.userId || user._id || user.id).toString();
-  if (user.role === 'admin') return;
+  const isSuper = user.role === 'super_admin' || user.isSuperAdmin === true;
+  const isAdmin = isSuper || user.role === 'admin';
+  if (isAdmin) return;
   if (user.role === 'manager') {
     const propIds = await getManagerPropertyIds(requesterId);
     const isOwned = propIds.map(String).includes(verification.entityId?.toString()) ||
@@ -661,7 +648,7 @@ export const retryPropertyVerification = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkPropertyVerificationAccess(existing, req.user);
+  await checkPropertyVerificationAccess(existing, req.user);
 
   const updated = await verificationService.retryPropertyVerification(id, req.body, requesterId);
 
@@ -703,7 +690,7 @@ export const connectDigiLocker = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const connectData = await verificationService.getDigiLockerConnectUrl(id, requesterId);
 
@@ -740,7 +727,7 @@ export const getDigiLockerStatus = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const statusData = await verificationService.getDigiLockerStatus(id);
 
@@ -759,7 +746,7 @@ export const listDigiLockerDocuments = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const documents = await verificationService.listDigiLockerDocuments(id);
 
@@ -779,7 +766,7 @@ export const importDigiLockerDocument = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const updated = await verificationService.importDigiLockerDocument(id, req.body, requesterId);
 
@@ -800,7 +787,7 @@ export const disconnectDigiLocker = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const updated = await verificationService.disconnectDigiLocker(id, requesterId);
 
@@ -824,7 +811,7 @@ export const grantBiometricConsent = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const updated = await verificationService.grantBiometricConsent(id, requesterId, ipAddress);
 
@@ -845,7 +832,7 @@ export const revokeBiometricConsent = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const updated = await verificationService.revokeBiometricConsent(id, requesterId);
 
@@ -866,7 +853,7 @@ export const verifyFacialBiometrics = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const updated = await verificationService.verifyFacialBiometrics(id, req.body, requesterId);
 
@@ -886,7 +873,7 @@ export const getFacialStatus = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const statusData = await verificationService.getFacialStatus(id);
 
@@ -906,7 +893,7 @@ export const retryFacialVerification = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const updated = await verificationService.retryFacialVerification(id, req.body, requesterId);
 
@@ -949,7 +936,7 @@ export const grantVideoKycConsent = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const updated = await verificationService.grantVideoKycConsent(id, req.body, requesterId, ipAddress);
 
@@ -970,7 +957,7 @@ export const revokeVideoKycConsent = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const updated = await verificationService.revokeVideoKycConsent(id, requesterId);
 
@@ -992,7 +979,7 @@ export const createVideoKycSession = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const result = await verificationService.createVideoKycSession(id, req.body, requesterId, userRole);
 
@@ -1056,7 +1043,7 @@ export const getVideoKycStatus = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const statusData = await verificationService.getVideoKycStatus(id, userRole);
 
@@ -1098,7 +1085,7 @@ export const evaluateVerificationFraud = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const fraudData = await verificationService.evaluateVerificationFraud(
     id,
@@ -1124,7 +1111,7 @@ export const getFraudStatus = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const fraudStatus = await verificationService.getFraudStatus(id, userRole);
 
@@ -1223,7 +1210,7 @@ export const screenSanction = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const resultData = await verificationService.screenSanction(id, requesterUser, {
     ...req.body,
@@ -1250,7 +1237,7 @@ export const getSanctionStatus = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const sanctionStatus = await verificationService.getSanctionStatus(id, requesterUser);
 
@@ -1357,7 +1344,7 @@ export const synthesizeEvidence = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const resultData = await verificationService.synthesizeEvidence(id, requesterUser, {
     ...req.body,
@@ -1384,7 +1371,7 @@ export const getFusionStatus = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const resultData = await verificationService.getFusionStatus(id, requesterUser);
 
@@ -1409,7 +1396,7 @@ export const confirmFusionRecommendation = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const updated = await verificationService.confirmFusionRecommendation(
     id,
@@ -1439,7 +1426,7 @@ export const overrideFusionRecommendation = asyncHandler(async (req, res) => {
   }
 
   const existing = await verificationService.getVerificationById(id);
-  checkVerificationAccess(existing, req.user);
+  await checkVerificationAccess(existing, req.user);
 
   const updated = await verificationService.overrideFusionRecommendation(
     id,

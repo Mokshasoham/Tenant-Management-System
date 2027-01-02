@@ -18,6 +18,18 @@ export class LeaseReportService {
     futureDate.setDate(futureDate.getDate() + daysWindow);
 
     let queryFilter = {};
+
+    if (role === 'tenant' || role === 'technician') {
+      builder
+        .setSummary({ activeLeases: 0, expiringLeases: 0, daysWindow })
+        .addKPI('active_leases', 'Active Leases', 0, '', 'positive')
+        .addKPI('expiring_leases', `Expiring in ${daysWindow} Days`, 0, '', 'neutral')
+        .addChart('bar', 'Leases by Status', [], { x: 'status', y: 'count' })
+        .setTable(['Lease ID', 'Rent (₹)', 'End Date', 'Status'], [])
+        .setMeta({ filters });
+      return builder.build();
+    }
+
     if (role === 'manager' && userId) {
       const propIds = await getManagerPropertyIds(userId);
       if (propIds.length === 0) {
@@ -30,7 +42,23 @@ export class LeaseReportService {
           .setMeta({ filters });
         return builder.build();
       }
-      queryFilter.property = { $in: propIds };
+      if (filters.propertyId) {
+        if (!propIds.map(String).includes(String(filters.propertyId))) {
+          builder
+            .setSummary({ activeLeases: 0, expiringLeases: 0, daysWindow })
+            .addKPI('active_leases', 'Active Leases', 0, '', 'positive')
+            .addKPI('expiring_leases', `Expiring in ${daysWindow} Days`, 0, '', 'neutral')
+            .addChart('bar', 'Leases by Status', [], { x: 'status', y: 'count' })
+            .setTable(['Lease ID', 'Rent (₹)', 'End Date', 'Status'], [])
+            .setMeta({ filters });
+          return builder.build();
+        }
+        queryFilter.property = filters.propertyId;
+      } else {
+        queryFilter.property = { $in: propIds };
+      }
+    } else if (filters.propertyId) {
+      queryFilter.property = filters.propertyId;
     }
 
     const matchStage = Object.keys(queryFilter).length > 0 ? [{ $match: queryFilter }] : [];

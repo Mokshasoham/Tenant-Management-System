@@ -5,12 +5,15 @@ import {
   X, UploadCloud, MapPin, XCircle, Video, Image as ImageIcon, Loader2, 
   CheckCircle2, Navigation, Layers, Compass, Sparkles, MoveLeft, MoveRight, 
   Eye, Globe, Shield, Star, Info, ArrowRight, Check, Building2, Home, Store,
-  Building, KeyRound, Bed, Bath, Square, Users, Utensils, Zap, ShieldCheck, Handshake
+  Building, KeyRound, Bed, Bath, Square, Users, Utensils, Zap, ShieldCheck, Handshake,
+  AlertTriangle, RefreshCw
 } from 'lucide-react';
 import { useLoadScript, Autocomplete } from '@react-google-maps/api';
 import { useDropzone } from 'react-dropzone';
 import { cn } from '../utils/cn';
+import { useLanguage } from '../context/LanguageContext';
 import { resolveMediaUrl, DEFAULT_PLACEHOLDER_SVG } from '../utils/propertyHelper';
+import { COMBINED_COORDS_MAP as COORDS_MAP, resolveCoordinatesFromInput, isDefaultCoordinates, DEFAULT_COORDINATES, haversineDistanceKm } from '../utils/locationCoordinatesHelper';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 
@@ -60,49 +63,6 @@ const PG_FACILITIES = [
   'Refrigerator', 'Geyser / Hot Water', 'Power Backup', 'Attached Bathroom'
 ];
 
-const COORDS_MAP = {
-  'Andhra Pradesh': { lat: 15.9129, lng: 79.7400 },
-  'Arunachal Pradesh': { lat: 28.2180, lng: 94.7278 },
-  'Assam': { lat: 26.2006, lng: 92.9376 },
-  'Bihar': { lat: 25.0961, lng: 85.3131 },
-  'Chhattisgarh': { lat: 21.2787, lng: 81.8661 },
-  'Goa': { lat: 15.2993, lng: 74.1240 },
-  'Gujarat': { lat: 22.2587, lng: 71.1924 },
-  'Haryana': { lat: 29.0588, lng: 76.0856 },
-  'Himachal Pradesh': { lat: 31.1048, lng: 77.1734 },
-  'Jharkhand': { lat: 23.6102, lng: 85.2799 },
-  'Karnataka': { lat: 15.3173, lng: 75.7139 },
-  'Kerala': { lat: 10.8505, lng: 76.2711 },
-  'Madhya Pradesh': { lat: 22.9734, lng: 78.6569 },
-  'Maharashtra': { lat: 19.7515, lng: 75.7139 },
-  'Manipur': { lat: 24.6637, lng: 93.9063 },
-  'Meghalaya': { lat: 25.4670, lng: 91.3662 },
-  'Mizoram': { lat: 23.1645, lng: 92.9376 },
-  'Nagaland': { lat: 26.1584, lng: 94.5624 },
-  'Odisha': { lat: 20.9517, lng: 85.0985 },
-  'Punjab': { lat: 31.1471, lng: 75.3412 },
-  'Rajasthan': { lat: 27.0238, lng: 74.2179 },
-  'Sikkim': { lat: 27.5330, lng: 88.5122 },
-  'Tamil Nadu': { lat: 11.1271, lng: 78.6569 },
-  'Telangana': { lat: 18.1124, lng: 79.0193 },
-  'Tripura': { lat: 23.9408, lng: 91.9882 },
-  'Uttar Pradesh': { lat: 26.8467, lng: 80.9462 },
-  'Uttarakhand': { lat: 30.0668, lng: 79.0193 },
-  'West Bengal': { lat: 22.9868, lng: 87.8550 },
-  'Delhi': { lat: 28.7041, lng: 77.1025 },
-  'Chandigarh': { lat: 30.7333, lng: 76.7794 },
-  'Jammu & Kashmir': { lat: 33.7782, lng: 76.5762 },
-  'Puducherry': { lat: 11.9416, lng: 79.8083 },
-  'Mumbai': { lat: 19.0760, lng: 72.8777 },
-  'Bengaluru': { lat: 12.9716, lng: 77.5946 },
-  'Chennai': { lat: 13.0827, lng: 80.2707 },
-  'Hyderabad': { lat: 17.3850, lng: 78.4867 },
-  'Kolkata': { lat: 22.5726, lng: 88.3639 },
-  'Ahmedabad': { lat: 23.0225, lng: 72.5714 },
-  'Jaipur': { lat: 26.9124, lng: 75.7873 },
-  'Pune': { lat: 18.5204, lng: 73.8567 }
-};
-
 const EMPTY_FORM = {
   name: '', address: '', city: '', state: '', zipCode: '', country: 'India',
   type: 'apartment',
@@ -127,6 +87,7 @@ const EMPTY_FORM = {
 const libraries = ['places'];
 
 export default function PropertyModal({ property, initialType = 'apartment', onClose, onSave, onChangeType }) {
+  const { t } = useLanguage();
   const [activeTab, setActiveTab] = useState('basic'); // 'basic' | 'details' | 'location' | 'media' | 'seo'
   const [form, setForm] = useState(() => {
     if (property) {
@@ -186,6 +147,9 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
   });
 
   const [mediaFiles, setMediaFiles] = useState([]); // Array of File objects with extra preview metadata
+  const [draftPropertyId, setDraftPropertyId] = useState(property?._id || null);
+  const draftPropertyIdRef = useRef(property?._id || null);
+  const [mediaUploadFailed, setMediaUploadFailed] = useState(false);
   const [coverIndex, setCoverIndex] = useState(0);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -193,6 +157,12 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
   const [successMessage, setSuccessMessage] = useState('');
   const [autocompleteInstance, setAutocompleteInstance] = useState(null);
   const [gettingLocation, setGettingLocation] = useState(false);
+  const [isPinCustomized, setIsPinCustomized] = useState(() => {
+    if (property && property.location && !isDefaultCoordinates(property.location.lat, property.location.lng)) {
+      return true;
+    }
+    return false;
+  });
 
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
@@ -228,85 +198,195 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
     }
   });
 
-  // Handle Dynamic Leaflet Interactive Map Pin Sync
+  // Effect 1: Handle Dynamic Leaflet Interactive Map Lifecycle & Container Mount/Unmount
   useEffect(() => {
-    if (activeTab === 'location' && mapContainerRef.current) {
-      const lat = Number(form.location?.lat) || 12.9716;
-      const lng = Number(form.location?.lng) || 77.5946;
-
-      if (!mapInstanceRef.current) {
-        const map = L.map(mapContainerRef.current, {
-          center: [lat, lng],
-          zoom: 13,
-          zoomControl: true,
-        });
-
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-          attribution: '&copy; OpenStreetMap contributors',
-          maxZoom: 19,
-        }).addTo(map);
-
-        const marker = L.marker([lat, lng], { draggable: true }).addTo(map);
-
-        marker.on('dragend', (e) => {
-          const position = e.target.getLatLng();
-          setForm(p => ({
-            ...p,
-            location: {
-              lat: parseFloat(position.lat.toFixed(6)),
-              lng: parseFloat(position.lng.toFixed(6)),
-            }
-          }));
-        });
-
-        map.on('click', (e) => {
-          const { lat: clickedLat, lng: clickedLng } = e.latlng;
-          marker.setLatLng([clickedLat, clickedLng]);
-          setForm(p => ({
-            ...p,
-            location: {
-              lat: parseFloat(clickedLat.toFixed(6)),
-              lng: parseFloat(clickedLng.toFixed(6)),
-            }
-          }));
-        });
-
-        mapInstanceRef.current = map;
-        markerInstanceRef.current = marker;
-      } else {
-        const map = mapInstanceRef.current;
-        const marker = markerInstanceRef.current;
-        map.setView([lat, lng], map.getZoom() || 13);
-        if (marker) marker.setLatLng([lat, lng]);
-        setTimeout(() => map.invalidateSize(), 200);
+    if (activeTab !== 'location' || !mapContainerRef.current) {
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+        markerInstanceRef.current = null;
       }
+      return;
+    }
+
+    const container = mapContainerRef.current;
+    if (container._leaflet_id) {
+      delete container._leaflet_id;
+    }
+
+    const initialLat = Number(form.location?.lat) || DEFAULT_COORDINATES.lat;
+    const initialLng = Number(form.location?.lng) || DEFAULT_COORDINATES.lng;
+
+    const map = L.map(container, {
+      center: [initialLat, initialLng],
+      zoom: 13,
+      zoomControl: true,
+    });
+
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
+      maxZoom: 19,
+    }).addTo(map);
+
+    const marker = L.marker([initialLat, initialLng], { draggable: true }).addTo(map);
+
+    marker.on('dragend', (e) => {
+      const position = e.target.getLatLng();
+      const nextLat = parseFloat(position.lat.toFixed(6));
+      const nextLng = parseFloat(position.lng.toFixed(6));
+      setIsPinCustomized(true);
+      setForm(p => ({
+        ...p,
+        location: {
+          lat: nextLat,
+          lng: nextLng,
+        }
+      }));
+    });
+
+    map.on('click', (e) => {
+      const { lat: clickedLat, lng: clickedLng } = e.latlng;
+      const nextLat = parseFloat(clickedLat.toFixed(6));
+      const nextLng = parseFloat(clickedLng.toFixed(6));
+      marker.setLatLng([nextLat, nextLng]);
+      setIsPinCustomized(true);
+      setForm(p => ({
+        ...p,
+        location: {
+          lat: nextLat,
+          lng: nextLng,
+        }
+      }));
+    });
+
+    mapInstanceRef.current = map;
+    markerInstanceRef.current = marker;
+
+    // Perform multiple invalidation passes to guarantee tile rendering as Framer Motion animates
+    const t0 = setTimeout(() => {
+      if (mapInstanceRef.current) mapInstanceRef.current.invalidateSize();
+    }, 50);
+    const t1 = setTimeout(() => {
+      if (mapInstanceRef.current) mapInstanceRef.current.invalidateSize();
+    }, 180);
+    const t2 = setTimeout(() => {
+      if (mapInstanceRef.current) mapInstanceRef.current.invalidateSize();
+    }, 450);
+
+    const handleResize = () => {
+      if (mapInstanceRef.current) mapInstanceRef.current.invalidateSize();
+    };
+    window.addEventListener('resize', handleResize);
+
+    return () => {
+      clearTimeout(t0);
+      clearTimeout(t1);
+      clearTimeout(t2);
+      window.removeEventListener('resize', handleResize);
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+        markerInstanceRef.current = null;
+      }
+    };
+  }, [activeTab]);
+
+  // Effect 2: Update marker position & map center when coordinates change
+  useEffect(() => {
+    if (activeTab === 'location' && mapInstanceRef.current && markerInstanceRef.current) {
+      const lat = Number(form.location?.lat) || DEFAULT_COORDINATES.lat;
+      const lng = Number(form.location?.lng) || DEFAULT_COORDINATES.lng;
+      const currentPos = markerInstanceRef.current.getLatLng();
+      if (!currentPos || Math.abs(currentPos.lat - lat) > 0.0001 || Math.abs(currentPos.lng - lng) > 0.0001) {
+        markerInstanceRef.current.setLatLng([lat, lng]);
+        mapInstanceRef.current.setView([lat, lng], mapInstanceRef.current.getZoom() || 13);
+      }
+      setTimeout(() => {
+        if (mapInstanceRef.current) mapInstanceRef.current.invalidateSize();
+      }, 100);
     }
   }, [activeTab, form.location?.lat, form.location?.lng]);
+
+  // Effect 3: Purge orphaned Google Maps Places Autocomplete dropdown containers (.pac-container) from document.body
+  useEffect(() => {
+    const purgePacContainers = () => {
+      const containers = document.querySelectorAll('.pac-container');
+      containers.forEach(el => {
+        el.style.display = 'none';
+        el.remove();
+      });
+    };
+
+    if (activeTab !== 'location') {
+      purgePacContainers();
+    }
+
+    return purgePacContainers;
+  }, [activeTab]);
 
   const set = (key, value) => {
     setForm(p => ({ ...p, [key]: value }));
   };
 
+  const handleAddressChange = (addressText) => {
+    set('address', addressText);
+    // Preserve user manually customized or confirmed pin
+    if (isPinCustomized) {
+      return;
+    }
+    const detected = resolveCoordinatesFromInput(addressText);
+    if (detected && isDefaultCoordinates(form.location?.lat, form.location?.lng)) {
+      setForm(p => {
+        const next = { ...p, address: addressText };
+        next.location = { lat: detected.lat, lng: detected.lng };
+        if (detected.state && !p.state) next.state = detected.state;
+        if (detected.city && !p.city) next.city = detected.city;
+        return next;
+      });
+    }
+  };
+
   const handleStateChange = (stateName) => {
-    const coords = COORDS_MAP[stateName];
+    const detected = resolveCoordinatesFromInput(stateName);
     setForm(p => {
-      const updated = { ...p, state: stateName };
-      if (coords) {
-        updated.location = { lat: coords.lat, lng: coords.lng };
+      const next = { ...p, state: stateName };
+      if (!p.city && (!isPinCustomized || isDefaultCoordinates(p.location?.lat, p.location?.lng)) && detected) {
+        next.location = { lat: detected.lat, lng: detected.lng };
       }
-      return updated;
+      return next;
     });
   };
 
   const handleCityChange = (cityName) => {
-    const coords = COORDS_MAP[cityName];
+    const detected = resolveCoordinatesFromInput(cityName);
     setForm(p => {
-      const updated = { ...p, city: cityName };
-      if (coords) {
-        updated.location = { lat: coords.lat, lng: coords.lng };
+      const next = { ...p, city: cityName };
+      if (detected) {
+        if (detected.state && !p.state) next.state = detected.state;
+        if (!isPinCustomized || isDefaultCoordinates(p.location?.lat, p.location?.lng)) {
+          next.location = { lat: detected.lat, lng: detected.lng };
+        }
       }
-      return updated;
+      return next;
     });
+  };
+
+  const handleSyncPinToLocation = (loc) => {
+    if (!loc || typeof loc.lat !== 'number' || typeof loc.lng !== 'number') return;
+    setIsPinCustomized(true);
+    setForm(p => ({
+      ...p,
+      location: { lat: loc.lat, lng: loc.lng },
+      ...(loc.state && !p.state ? { state: loc.state } : {}),
+      ...(loc.type === 'city' && !p.city ? { city: loc.matchedName } : {})
+    }));
+    if (mapInstanceRef.current && markerInstanceRef.current) {
+      markerInstanceRef.current.setLatLng([loc.lat, loc.lng]);
+      mapInstanceRef.current.setView([loc.lat, loc.lng], 13);
+      setTimeout(() => {
+        if (mapInstanceRef.current) mapInstanceRef.current.invalidateSize();
+      }, 100);
+    }
   };
 
   const handleUseMyLocation = () => {
@@ -320,6 +400,7 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
       (pos) => {
         const lat = parseFloat(pos.coords.latitude.toFixed(6));
         const lng = parseFloat(pos.coords.longitude.toFixed(6));
+        setIsPinCustomized(true);
         setForm(p => ({
           ...p,
           location: { lat, lng }
@@ -374,8 +455,54 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
     else if (coverIndex > index) setCoverIndex(c => c - 1);
   };
 
+    const handleRetryMediaUpload = async () => {
+    const targetPropertyId = draftPropertyIdRef.current || property?._id;
+    if (!targetPropertyId || mediaFiles.length === 0 || loading) return;
+
+    setLoading(true);
+    setError('');
+    setUploadProgress(20);
+
+    try {
+      const formData = new FormData();
+      const sortedFiles = [...mediaFiles];
+      if (coverIndex >= 0 && coverIndex < sortedFiles.length) {
+        const [coverItem] = sortedFiles.splice(coverIndex, 1);
+        sortedFiles.unshift(coverItem);
+      }
+      sortedFiles.forEach(item => formData.append('media', item.file));
+
+      setUploadProgress(60);
+      await propertyService.uploadPropertyMedia(targetPropertyId, formData);
+      setUploadProgress(90);
+
+      const targetPublishStatus = form.publishStatus || 'published';
+      if (targetPublishStatus === 'published') {
+        await propertyService.updateProperty(targetPropertyId, { publishStatus: 'published' });
+      }
+
+      setUploadProgress(100);
+      setMediaUploadFailed(false);
+      setSuccessMessage(`Media uploaded and property ${targetPublishStatus === 'published' ? 'published' : 'saved'} successfully!`);
+
+      setTimeout(() => {
+        onSave();
+      }, 800);
+    } catch (retryErr) {
+      console.error('Media upload retry error:', retryErr);
+      const msg = retryErr?.message || retryErr?.response?.data?.message || 'Media upload failed. Please try again.';
+      setError(`Media upload retry failed: ${msg}`);
+      setMediaUploadFailed(true);
+      setUploadProgress(0);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSubmit = async (e, forcedStatus = null) => {
     if (e) e.preventDefault();
+    if (loading) return; // Prevent double submission
+
     setLoading(true);
     setError('');
     setSuccessMessage('');
@@ -394,6 +521,20 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
       if (!form.address || !form.address.trim()) {
         setActiveTab('location');
         throw new Error('Property address is required.');
+      }
+      const targetPublishStatus = forcedStatus || form.publishStatus || 'published';
+      if (targetPublishStatus === 'published') {
+        const pLat = Number(form.location?.lat);
+        const pLng = Number(form.location?.lng);
+        if (isNaN(pLat) || isNaN(pLng) || pLat < -90 || pLat > 90 || pLng < -180 || pLng > 180) {
+          setActiveTab('location');
+          throw new Error('Valid map location coordinates are required before publishing.');
+        }
+        // Explicit Confirmation Guard: Require confirmed/selected pin before publishing
+        if (!isPinCustomized && (isDefaultCoordinates(pLat, pLng) || (form.city && !['bengaluru', 'bangalore'].includes(form.city.trim().toLowerCase())))) {
+          setActiveTab('location');
+          throw new Error('Please select or confirm the exact property location on the interactive map before publishing.');
+        }
       }
 
       // Type-specific dynamic validations
@@ -416,11 +557,17 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
         throw new Error('Longitude must be a valid number between -180 and +180.');
       }
 
-      const statusToUse = forcedStatus || form.publishStatus || 'published';
+      const isExistingProperty = Boolean(property?._id);
+      const hasQueuedMedia = mediaFiles.length > 0;
+
+      // Recoverable Publishing Rule: When creating a new property with media, save as draft first
+      const initialPublishStatus = (!isExistingProperty && hasQueuedMedia && targetPublishStatus === 'published')
+        ? 'draft'
+        : targetPublishStatus;
 
       const payload = {
         ...form,
-        publishStatus: statusToUse,
+        publishStatus: initialPublishStatus,
         rentAmount: Number(form.rentAmount),
         depositAmount: Number(form.depositAmount) || 0,
         bedrooms: form.bedrooms ? Number(form.bedrooms) : undefined,
@@ -474,20 +621,23 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
         }
       };
 
-      let propertyId = property?._id;
+      let propertyId = property?._id || draftPropertyIdRef.current;
       setUploadProgress(30);
 
-      if (property) {
+      if (propertyId) {
+        // Reuse existing draft or property record — NO DUPLICATE CREATION
         await propertyService.updateProperty(propertyId, payload);
       } else {
         const res = await propertyService.createProperty(payload);
-        propertyId = res.data._id || res.data?.data?._id;
+        propertyId = res.data?._id || res.data?.data?._id;
+        draftPropertyIdRef.current = propertyId;
+        setDraftPropertyId(propertyId);
       }
 
       setUploadProgress(50);
 
       // Handle Real File Uploads
-      if (mediaFiles.length > 0 && propertyId) {
+      if (hasQueuedMedia && propertyId) {
         try {
           const formData = new FormData();
           
@@ -501,15 +651,25 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
           sortedFiles.forEach(item => formData.append('media', item.file));
           setUploadProgress(75);
           await propertyService.uploadPropertyMedia(propertyId, formData);
+          setMediaUploadFailed(false);
         } catch (mediaErr) {
           console.error('Media upload error:', mediaErr);
+          setMediaUploadFailed(true);
+          setActiveTab('media');
           const mediaMsg = mediaErr?.message || mediaErr?.error || mediaErr?.response?.data?.message || (typeof mediaErr === 'string' ? mediaErr : 'Media upload failed');
-          throw new Error(`Property details saved, but media upload failed: ${mediaMsg}`);
+          const statusText = isExistingProperty ? 'Property details updated' : 'Property details saved as Draft';
+          throw new Error(`${statusText}, but media upload failed: ${mediaMsg}. Click "Retry Photo Upload" to complete.`);
         }
       }
 
+      // If media upload succeeded (or no media was queued) and user requested publish
+      if (targetPublishStatus === 'published' && initialPublishStatus === 'draft') {
+        setUploadProgress(90);
+        await propertyService.updateProperty(propertyId, { publishStatus: 'published' });
+      }
+
       setUploadProgress(100);
-      setSuccessMessage(`Property ${property ? 'updated' : 'created & published'} successfully!`);
+      setSuccessMessage(`Property ${isExistingProperty ? 'updated' : (targetPublishStatus === 'published' ? 'created & published' : 'saved as draft')} successfully!`);
       
       setTimeout(() => {
         onSave();
@@ -526,11 +686,11 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
   };
 
   const tabs = [
-    { id: 'basic', label: '1. Basic Info', icon: Info },
-    { id: 'details', label: '2. Specifications & Amenities', icon: Layers },
-    { id: 'location', label: '3. Location & Map', icon: Compass },
-    { id: 'media', label: '4. Media & 3D Tour', icon: ImageIcon },
-    { id: 'seo', label: '5. SEO & Publish', icon: Globe }
+    { id: 'basic', label: t('property.tabBasicInfo', '1. Basic Info'), icon: Info },
+    { id: 'details', label: t('property.tabSpecsAmenities', '2. Specifications & Amenities'), icon: Layers },
+    { id: 'location', label: t('property.tabLocationMap', '3. Location & Map'), icon: Compass },
+    { id: 'media', label: t('property.tabMediaTour', '4. Media & 3D Tour'), icon: ImageIcon },
+    { id: 'seo', label: t('property.tabSeoPublish', '5. SEO & Publish'), icon: Globe }
   ];
 
   // Helper label for active property type
@@ -548,11 +708,21 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
   const currentTypeInfo = getTypeDisplay(form.type);
   const TypeIcon = currentTypeInfo.icon;
 
+  const handleClose = () => {
+    const containers = document.querySelectorAll('.pac-container');
+    containers.forEach(el => {
+      el.style.display = 'none';
+      el.remove();
+    });
+    onClose();
+  };
+
   return (
     <motion.div
       initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-      className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
-      onClick={e => e.target === e.currentTarget && onClose()}
+      style={{ backfaceVisibility: 'hidden' }}
+      className="fixed -inset-2 bg-slate-950/80 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+      onClick={e => e.target === e.currentTarget && handleClose()}
     >
       <motion.div
         initial={{ scale: 0.95, y: 20 }} animate={{ scale: 1, y: 0 }}
@@ -567,7 +737,7 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-lg sm:text-xl font-black text-foreground tracking-tight">
-                  {property ? 'Edit Property Workspace' : 'Add Property'}
+                  {property ? t('property.editPropertyWorkspace', 'Edit Property Workspace') : t('property.addProperty', 'Add Property')}
                 </h2>
                 <span className={cn("px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border flex items-center gap-1", currentTypeInfo.color)}>
                   <TypeIcon className="w-3 h-3" />
@@ -575,11 +745,11 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                 </span>
               </div>
               <p className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
-                Tailored Real Estate Listing Configuration
+                {t('property.listingConfigSubtitle', 'Tailored Real Estate Listing Configuration')}
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-2.5 rounded-2xl text-muted-foreground hover:text-foreground hover:bg-muted transition-all cursor-pointer">
+          <button onClick={handleClose} className="p-2.5 rounded-2xl text-muted-foreground hover:text-foreground hover:bg-muted transition-all cursor-pointer">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -610,7 +780,28 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
 
         {/* Form Body Scroll Area */}
         <div className="flex-1 overflow-y-auto p-6 sm:p-8 space-y-6">
-          {error && (
+          {mediaUploadFailed && (draftPropertyIdRef.current || property?._id) && (
+            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-bold flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle className="w-5 h-5 flex-shrink-0 text-amber-500" />
+                <div>
+                  <p className="font-black text-amber-700 dark:text-amber-300">Property Details Saved as Draft</p>
+                  <p className="text-[11px] text-muted-foreground">Photos failed to upload. Click "Retry Photo Upload" to complete uploading your photos without creating duplicate listings.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={handleRetryMediaUpload}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-black text-xs uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap self-start sm:self-auto flex items-center gap-2 shadow-sm disabled:opacity-50"
+              >
+                {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                <span>Retry Photo Upload</span>
+              </button>
+            </div>
+          )}
+
+          {error && !mediaUploadFailed && (
             <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-xs font-black flex items-center gap-3">
               <XCircle className="w-5 h-5 flex-shrink-0" />
               <span>{error}</span>
@@ -628,23 +819,23 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
           {activeTab === 'basic' && (
             <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
               <div className="space-y-1">
-                <h3 className="text-sm font-black text-foreground uppercase tracking-widest">Section 1 — Basic Information</h3>
-                <p className="text-xs text-muted-foreground">Core listing identification, category parameters, and monthly pricing.</p>
+                <h3 className="text-sm font-black text-foreground uppercase tracking-widest">{t('property.section1Basic', 'Section 1 — Basic Information')}</h3>
+                <p className="text-xs text-muted-foreground">{t('property.section1Desc', 'Core listing identification, category parameters, and monthly pricing.')}</p>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <Field label="Property Name / Title *" required value={form.name} onChange={v => set('name', v)} placeholder="e.g. Skyline Luxury 2BHK Residency" />
+                <Field label={t('property.propertyNameTitle', 'Property Name / Title *')} required value={form.name} onChange={v => set('name', v)} placeholder="e.g. Skyline Luxury 2BHK Residency" />
 
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Property Category *</label>
+                    <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.categoryLabel', 'Property Category *')}</label>
                     {onChangeType && (
                       <button
                         type="button"
                         onClick={onChangeType}
                         className="text-[10px] font-bold text-emerald-500 hover:underline cursor-pointer"
                       >
-                        Change Type
+                        {t('property.changeType', 'Change Type')}
                       </button>
                     )}
                   </div>
@@ -663,21 +854,21 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Publish Status</label>
+                  <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.publishStatusLabel', 'Publish Status')}</label>
                   <select value={form.publishStatus} onChange={e => set('publishStatus', e.target.value)}
                     className="w-full px-4 py-3 rounded-2xl bg-muted/60 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500">
-                    <option value="published">Published (Live in Directory)</option>
-                    <option value="draft">Draft (Private Portfolio Only)</option>
-                    <option value="archived">Archived</option>
+                    <option value="published">{t('property.statusPublishedOption', 'Published (Live in Directory)')}</option>
+                    <option value="draft">{t('property.statusDraftOption', 'Draft (Private Portfolio Only)')}</option>
+                    <option value="archived">{t('property.statusArchivedOption', 'Archived')}</option>
                   </select>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
-                  <Field label="Monthly Rent (₹) *" type="number" required value={form.rentAmount} onChange={v => set('rentAmount', v)} placeholder="e.g. 25000" />
-                  <Field label="Security Deposit (₹)" type="number" value={form.depositAmount} onChange={v => set('depositAmount', v)} placeholder="e.g. 50000" />
+                  <Field label={t('property.monthlyRentRequired', 'Monthly Rent (₹) *')} type="number" required value={form.rentAmount} onChange={v => set('rentAmount', v)} placeholder="e.g. 25000" />
+                  <Field label={t('property.securityDepositLabel', 'Security Deposit (₹)')} type="number" value={form.depositAmount} onChange={v => set('depositAmount', v)} placeholder="e.g. 50000" />
                 </div>
 
-                {/* Private Rent Negotiation & DealFlow Configuration */}
+                {/* {t('property.privateNegotiationTitle', 'Private Rent Negotiation & DealFlow')} Configuration */}
                 <div className="p-4 sm:p-5 rounded-2xl bg-muted/40 border border-border/80 space-y-4">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
@@ -689,7 +880,7 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                           Private Rent Negotiation & DealFlow
                         </h4>
                         <p className="text-[11px] text-muted-foreground">
-                          Allow qualified tenants to propose counter-offers 1-on-1 without altering your public listed rent.
+                          {t('property.privateNegotiationDesc', 'Allow qualified tenants to propose counter-offers 1-on-1 without altering your public listed rent.')}
                         </p>
                       </div>
                     </div>
@@ -791,7 +982,7 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                 </div>
               </div>
 
-              <TextAreaField label="Property Description" value={form.description} onChange={v => set('description', v)} placeholder="Highlight key residency highlights, floor level, view, proximity to transit, rules..." />
+              <TextAreaField label={t('property.descriptionLabel', 'Property Description')} value={form.description} onChange={v => set('description', v)} placeholder="Highlight key residency highlights, floor level, view, proximity to transit, rules..." />
             </motion.div>
           )}
 
@@ -801,10 +992,10 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm font-black text-foreground uppercase tracking-widest">
-                    Section 2 — Tailored Specifications ({currentTypeInfo.label})
+                    {t('property.section2Specs', 'Section 2 — Tailored Specifications')} ({currentTypeInfo.label})
                   </h3>
                 </div>
-                <p className="text-xs text-muted-foreground">Detailed layout attributes tailored specifically for this property type.</p>
+                <p className="text-xs text-muted-foreground">{t('property.section2Desc', 'Detailed layout attributes tailored specifically for this property type.')}</p>
               </div>
 
               {/* ── TYPE 1: APARTMENT / FLAT ── */}
@@ -812,16 +1003,16 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                 <div className="space-y-5 p-5 rounded-3xl bg-muted/30 border border-border">
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">BHK Layout</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.bhkLayout', 'BHK Layout')}</label>
                       <select value={form.bhk || ''} onChange={e => set('bhk', e.target.value)}
                         className="w-full px-4 py-3 rounded-2xl bg-muted/80 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500">
-                        <option value="">Select BHK</option>
-                        <option value="Studio">Studio Apartment</option>
-                        <option value="1 BHK">1 BHK</option>
-                        <option value="2 BHK">2 BHK</option>
-                        <option value="3 BHK">3 BHK</option>
-                        <option value="4 BHK">4 BHK</option>
-                        <option value="4+ BHK">4+ BHK / Penthouse</option>
+                        <option value="">{t('property.selectBhk', 'Select BHK')}</option>
+                        <option value="Studio">{t('property.studioApartment', 'Studio Apartment')}</option>
+                        <option value="1 BHK">{t('property.bhk1', '1 BHK')}</option>
+                        <option value="2 BHK">{t('property.bhk2', '2 BHK')}</option>
+                        <option value="3 BHK">{t('property.bhk3', '3 BHK')}</option>
+                        <option value="4 BHK">{t('property.bhk4', '4 BHK')}</option>
+                        <option value="4+ BHK">{t('property.bhk4Plus', '4+ BHK / Penthouse')}</option>
                       </select>
                     </div>
 
@@ -832,26 +1023,26 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                     <Field label="Total Floors in Bldg" type="number" value={form.totalFloors} onChange={v => set('totalFloors', v)} placeholder="e.g. 12" />
 
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Furnishing Status</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.furnishingStatus', 'Furnishing Status')}</label>
                       <select value={form.furnishing || 'unfurnished'} onChange={e => set('furnishing', e.target.value)}
                         className="w-full px-4 py-3 rounded-2xl bg-muted/80 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500">
-                        <option value="unfurnished">Unfurnished</option>
-                        <option value="semi-furnished">Semi-Furnished</option>
-                        <option value="fully-furnished">Fully-Furnished</option>
+                        <option value="unfurnished">{t('property.unfurnished', 'Unfurnished')}</option>
+                        <option value="semi-furnished">{t('property.semiFurnished', 'Semi-Furnished')}</option>
+                        <option value="fully-furnished">{t('property.fullyFurnished', 'Fully-Furnished')}</option>
                       </select>
                     </div>
 
                     <Field label="Balconies Count" type="number" value={form.balcony} onChange={v => set('balcony', v)} placeholder="e.g. 2" />
 
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Parking Facility</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.parkingFacility', 'Parking Facility')}</label>
                       <select value={form.parking || ''} onChange={e => set('parking', e.target.value)}
                         className="w-full px-4 py-3 rounded-2xl bg-muted/80 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500">
-                        <option value="">Select Parking</option>
-                        <option value="Covered Parking">Covered Stilt Parking</option>
-                        <option value="Open Parking">Open Designated Parking</option>
-                        <option value="Two-Wheeler Only">Two-Wheeler Only</option>
-                        <option value="No Parking">No Parking Available</option>
+                        <option value="">{t('property.selectParking', 'Select Parking')}</option>
+                        <option value="Covered Parking">{t('property.coveredParking', 'Covered Stilt Parking')}</option>
+                        <option value="Open Parking">{t('property.openParking', 'Open Designated Parking')}</option>
+                        <option value="{t('property.twoWheelerOnly', 'Two-Wheeler Only')}">{t('property.twoWheelerOnly', 'Two-Wheeler Only')}</option>
+                        <option value="No Parking">{t('property.noParking', 'No Parking Available')}</option>
                       </select>
                     </div>
                   </div>
@@ -868,24 +1059,24 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                     <Field label="Total House Stories" type="number" value={form.totalFloors} onChange={v => set('totalFloors', v)} placeholder="e.g. 2 (G + 1)" />
 
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Furnishing Status</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.furnishingStatus', 'Furnishing Status')}</label>
                       <select value={form.furnishing || 'unfurnished'} onChange={e => set('furnishing', e.target.value)}
                         className="w-full px-4 py-3 rounded-2xl bg-muted/80 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500">
-                        <option value="unfurnished">Unfurnished</option>
-                        <option value="semi-furnished">Semi-Furnished</option>
-                        <option value="fully-furnished">Fully-Furnished</option>
+                        <option value="unfurnished">{t('property.unfurnished', 'Unfurnished')}</option>
+                        <option value="semi-furnished">{t('property.semiFurnished', 'Semi-Furnished')}</option>
+                        <option value="fully-furnished">{t('property.fullyFurnished', 'Fully-Furnished')}</option>
                       </select>
                     </div>
 
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Garden / Outdoor Space</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.gardenOutdoor', 'Garden / Outdoor Space')}</label>
                       <select value={form.garden || ''} onChange={e => set('garden', e.target.value)}
                         className="w-full px-4 py-3 rounded-2xl bg-muted/80 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500">
-                        <option value="">Select Garden Type</option>
-                        <option value="Private Front Lawn & Garden">Private Front Lawn & Garden</option>
-                        <option value="Terrace Garden">Rooftop Terrace Garden</option>
-                        <option value="Backyard Courtyard">Backyard Courtyard</option>
-                        <option value="No Garden">No Private Garden</option>
+                        <option value="">{t('property.selectGarden', 'Select Garden Type')}</option>
+                        <option value="{t('property.privateLawn', 'Private Front Lawn & Garden')}">{t('property.privateLawn', 'Private Front Lawn & Garden')}</option>
+                        <option value="Terrace Garden">{t('property.rooftopTerrace', 'Rooftop Terrace Garden')}</option>
+                        <option value="{t('property.backyard', 'Backyard Courtyard')}">{t('property.backyard', 'Backyard Courtyard')}</option>
+                        <option value="No Garden">{t('property.noGarden', 'No Private Garden')}</option>
                       </select>
                     </div>
 
@@ -893,7 +1084,7 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                       <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Driveway & Parking</label>
                       <select value={form.parking || ''} onChange={e => set('parking', e.target.value)}
                         className="w-full px-4 py-3 rounded-2xl bg-muted/80 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500">
-                        <option value="">Select Parking</option>
+                        <option value="">{t('property.selectParking', 'Select Parking')}</option>
                         <option value="Private Garage (2+ Cars)">Private Garage (2+ Cars)</option>
                         <option value="Covered Driveway">Covered Driveway</option>
                         <option value="Open Compound Parking">Open Compound Parking</option>
@@ -915,25 +1106,25 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                     <Field label="Frontage / Glass Width (ft)" value={form.frontage} onChange={v => set('frontage', v)} placeholder="e.g. 25 ft" />
 
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Washroom Setup</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.washroomSetup', 'Washroom Setup')}</label>
                       <select value={form.washroom || ''} onChange={e => set('washroom', e.target.value)}
                         className="w-full px-4 py-3 rounded-2xl bg-muted/80 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500">
                         <option value="">Select Washroom</option>
-                        <option value="Private Attached Washroom">Private Attached Washroom</option>
-                        <option value="Common Floor Washroom">Common Floor Washroom</option>
+                        <option value="{t('property.attachedWashroom', 'Private Attached Washroom')}">{t('property.attachedWashroom', 'Private Attached Washroom')}</option>
+                        <option value="{t('property.commonWashroom', 'Common Floor Washroom')}">{t('property.commonWashroom', 'Common Floor Washroom')}</option>
                         <option value="No Washroom Inside">No Dedicated Washroom</option>
                       </select>
                     </div>
 
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Electricity & Power</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.powerSetup', 'Electricity & Power')}</label>
                       <select value={form.electricity || ''} onChange={e => set('electricity', e.target.value)}
                         className="w-full px-4 py-3 rounded-2xl bg-muted/80 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500">
                         <option value="">Select Power Setup</option>
-                        <option value="3-Phase Commercial Dedicated">3-Phase Commercial Dedicated</option>
-                        <option value="Single Phase Commercial">Single Phase Commercial</option>
+                        <option value="{t('property.phase3Commercial', '3-Phase Commercial Dedicated')}">{t('property.phase3Commercial', '3-Phase Commercial Dedicated')}</option>
+                        <option value="{t('property.singlePhaseCommercial', 'Single Phase Commercial')}">{t('property.singlePhaseCommercial', 'Single Phase Commercial')}</option>
                         <option value="10+ kVA High Load Power">10+ kVA High Load Power</option>
-                        <option value="Full Power Backup DG">Full Power Backup DG</option>
+                        <option value="{t('property.powerBackup', 'Full Power Backup DG')}">{t('property.powerBackup', 'Full Power Backup DG')}</option>
                       </select>
                     </div>
 
@@ -983,50 +1174,50 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                     <Field label="Total Beds Available *" type="number" value={form.totalBeds} onChange={v => set('totalBeds', v)} placeholder="e.g. 50" />
                     
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Room Type / Sharing</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.roomSharing', 'Room Type / Sharing')}</label>
                       <select value={form.roomType || ''} onChange={e => set('roomType', e.target.value)}
                         className="w-full px-4 py-3 rounded-2xl bg-muted/80 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500">
                         <option value="">Select Room Type</option>
-                        <option value="Single Private Room">Single Private Room</option>
-                        <option value="2-Bed Double Sharing">2-Bed Double Sharing</option>
-                        <option value="3-Bed Triple Sharing">3-Bed Triple Sharing</option>
-                        <option value="4-Bed Sharing Room">4-Bed Sharing Room</option>
-                        <option value="Dormitory (6+ Beds)">Dormitory (6+ Beds)</option>
+                        <option value="{t('property.singleRoom', 'Single Private Room')}">{t('property.singleRoom', 'Single Private Room')}</option>
+                        <option value="{t('property.doubleSharing', '2-Bed Double Sharing')}">{t('property.doubleSharing', '2-Bed Double Sharing')}</option>
+                        <option value="{t('property.tripleSharing', '3-Bed Triple Sharing')}">{t('property.tripleSharing', '3-Bed Triple Sharing')}</option>
+                        <option value="{t('property.fourSharing', '4-Bed Sharing Room')}">{t('property.fourSharing', '4-Bed Sharing Room')}</option>
+                        <option value="{t('property.dormitory', 'Dormitory (6+ Beds)')}">{t('property.dormitory', 'Dormitory (6+ Beds)')}</option>
                       </select>
                     </div>
 
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Gender Preference</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.genderPreference', 'Gender Preference')}</label>
                       <select value={form.genderPreference || 'any'} onChange={e => set('genderPreference', e.target.value)}
                         className="w-full px-4 py-3 rounded-2xl bg-muted/80 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500">
-                        <option value="male">Boys / Male Only</option>
-                        <option value="female">Girls / Female Only</option>
-                        <option value="co-ed">Co-ed / Unisex</option>
-                        <option value="any">Open / Any</option>
+                        <option value="male">{t('property.boysOnly', 'Boys / Male Only')}</option>
+                        <option value="female">{t('property.girlsOnly', 'Girls / Female Only')}</option>
+                        <option value="co-ed">{t('property.coEd', 'Co-ed / Unisex')}</option>
+                        <option value="any">{t('property.openAny', 'Open / Any')}</option>
                       </select>
                     </div>
 
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Food & Mess Availability</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.foodMessPlan', 'Food & Mess Availability')}</label>
                       <select value={form.foodAvailability || ''} onChange={e => set('foodAvailability', e.target.value)}
                         className="w-full px-4 py-3 rounded-2xl bg-muted/80 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500">
                         <option value="">Select Food Plan</option>
-                        <option value="All 3 Meals Included">All 3 Meals Included (Breakfast, Lunch, Dinner)</option>
-                        <option value="Breakfast & Dinner Only">Breakfast & Dinner Only</option>
-                        <option value="Optional Mess Subscription">Optional Mess Subscription</option>
-                        <option value="Self Cooking Allowed">Self Cooking Allowed in Common Kitchen</option>
-                        <option value="No Food Facility">No Food Facility</option>
+                        <option value="All 3 Meals Included">{t('property.allMeals', 'All 3 Meals Included (Breakfast, Lunch, Dinner)')}</option>
+                        <option value="{t('property.breakfastDinner', 'Breakfast & Dinner Only')}">{t('property.breakfastDinner', 'Breakfast & Dinner Only')}</option>
+                        <option value="{t('property.optionalMess', 'Optional Mess Subscription')}">{t('property.optionalMess', 'Optional Mess Subscription')}</option>
+                        <option value="Self Cooking Allowed">{t('property.selfCooking', 'Self Cooking Allowed in Common Kitchen')}</option>
+                        <option value="{t('property.noFood', 'No Food Facility')}">{t('property.noFood', 'No Food Facility')}</option>
                       </select>
                     </div>
 
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Air Conditioning</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.acType', 'Air Conditioning')}</label>
                       <select value={form.acAvailable || ''} onChange={e => set('acAvailable', e.target.value)}
                         className="w-full px-4 py-3 rounded-2xl bg-muted/80 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500">
                         <option value="">Select AC Option</option>
-                        <option value="AC Rooms Available">AC Rooms Available</option>
-                        <option value="Non-AC Rooms">Non-AC Rooms</option>
-                        <option value="Both AC & Non-AC Available">Both AC & Non-AC Available</option>
+                        <option value="{t('property.acRooms', 'AC Rooms Available')}">{t('property.acRooms', 'AC Rooms Available')}</option>
+                        <option value="{t('property.nonAcRooms', 'Non-AC Rooms')}">{t('property.nonAcRooms', 'Non-AC Rooms')}</option>
+                        <option value="{t('property.bothAcNonAc', 'Both AC & Non-AC Available')}">{t('property.bothAcNonAc', 'Both AC & Non-AC Available')}</option>
                       </select>
                     </div>
 
@@ -1080,13 +1271,13 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                     <Field label="Sharing Capacity (Persons/Room)" type="number" value={form.sharingCapacity || form.occupancyCapacity} onChange={v => { set('sharingCapacity', v); set('occupancyCapacity', v); }} placeholder="e.g. 2" />
 
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Gender Preference</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.genderPreference', 'Gender Preference')}</label>
                       <select value={form.genderPreference || 'any'} onChange={e => set('genderPreference', e.target.value)}
                         className="w-full px-4 py-3 rounded-2xl bg-muted/80 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500">
                         <option value="male">Male / Boys PG</option>
                         <option value="female">Female / Girls PG</option>
-                        <option value="co-ed">Co-ed / Unisex PG</option>
-                        <option value="any">Open / Any</option>
+                        <option value="co-ed">{t('property.coEd', 'Co-ed / Unisex')} PG</option>
+                        <option value="any">{t('property.openAny', 'Open / Any')}</option>
                       </select>
                     </div>
 
@@ -1181,32 +1372,43 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
           )}
 
           {/* TAB 3: LOCATION & MAP */}
-          {activeTab === 'location' && (
+          {activeTab === 'location' && (() => {
+            const detectedFromAddress = resolveCoordinatesFromInput(form.address);
+            const detectedFromCity = resolveCoordinatesFromInput(form.city);
+            const activeDetected = detectedFromAddress || detectedFromCity;
+            const distFromPin = (activeDetected && form.location?.lat && form.location?.lng)
+              ? haversineDistanceKm(form.location.lat, form.location.lng, activeDetected.lat, activeDetected.lng)
+              : null;
+            const isAtDefaultCoords = isDefaultCoordinates(form.location?.lat, form.location?.lng);
+            const hasCoordMismatch = activeDetected && (
+              isAtDefaultCoords || (distFromPin !== null && distFromPin > 5 && !isPinCustomized)
+            );
+            return (
             <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
               <div className="space-y-1">
-                <h3 className="text-sm font-black text-foreground uppercase tracking-widest">Section 3 — Geolocation & Interactive Map</h3>
-                <p className="text-xs text-muted-foreground">Search address or click on the interactive map to position the property pin.</p>
+                <h3 className="text-sm font-black text-foreground uppercase tracking-widest">{t('property.section3Location', 'Section 3 — Geolocation & Interactive Map')}</h3>
+                <p className="text-xs text-muted-foreground">{t('property.section3Desc', 'Search address or click on the interactive map to position the property pin.')}</p>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <div className="space-y-4">
                   {/* Address Input */}
                   <div className="space-y-1.5">
-                    <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Address (Search / Text) *</label>
+                    <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.addressSearchLabel', 'Address (Search / Text) *')}</label>
                     {isLoaded ? (
                       <Autocomplete
                         onLoad={setAutocompleteInstance}
                         onPlaceChanged={() => {
                           if (autocompleteInstance) {
                             const place = autocompleteInstance.getPlace();
-                            if (place.geometry) {
+                            if (place.geometry && place.geometry.location) {
+                              const nextLat = parseFloat(place.geometry.location.lat().toFixed(6));
+                              const nextLng = parseFloat(place.geometry.location.lng().toFixed(6));
+                              setIsPinCustomized(true);
                               setForm(p => ({
                                 ...p,
                                 address: place.formatted_address || p.address,
-                                location: { 
-                                  lat: parseFloat(place.geometry.location.lat().toFixed(6)), 
-                                  lng: parseFloat(place.geometry.location.lng().toFixed(6)) 
-                                }
+                                location: { lat: nextLat, lng: nextLng }
                               }));
                             }
                           }
@@ -1214,19 +1416,19 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                       >
                         <div className="relative">
                           <MapPin className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                          <input type="text" value={form.address} onChange={e => set('address', e.target.value)} required
+                          <input type="text" value={form.address} onChange={e => handleAddressChange(e.target.value)} required
                             placeholder="Search address or enter street..."
                             className="w-full pl-11 pr-4 py-3 rounded-2xl bg-muted/60 border border-border text-foreground text-xs font-bold focus:outline-none focus:border-emerald-500" />
                         </div>
                       </Autocomplete>
                     ) : (
-                      <Field label="" required value={form.address} onChange={v => set('address', v)} placeholder="e.g. 123 Main Street" />
+                      <Field label="" required value={form.address} onChange={v => handleAddressChange(v)} placeholder="e.g. 123 Main Street" />
                     )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Country *</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.country', 'Country *')}</label>
                       <select value={form.country} onChange={e => { set('country', e.target.value); set('state', ''); }}
                         className="w-full px-4 py-3 rounded-2xl bg-muted/60 border border-border text-foreground text-xs font-bold focus:outline-none">
                         {COUNTRIES.map(c => <option key={c} value={c}>{c}</option>)}
@@ -1234,11 +1436,11 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                     </div>
 
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">State *</label>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.state', 'State *')}</label>
                       {form.country === 'India' ? (
                         <select value={form.state} onChange={e => handleStateChange(e.target.value)}
                           className="w-full px-4 py-3 rounded-2xl bg-muted/60 border border-border text-foreground text-xs font-bold focus:outline-none">
-                          <option value="">Select State</option>
+                          <option value="">{t('property.selectState', 'Select State')}</option>
                           {INDIA_STATES.map(s => <option key={s} value={s}>{s}</option>)}
                         </select>
                       ) : (
@@ -1256,46 +1458,112 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                   {/* Latitude / Longitude & GPS Trigger */}
                   <div className="p-4 rounded-2xl bg-muted/40 border border-border space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">GPS Coordinates</span>
-                      <button
-                        type="button"
-                        onClick={handleUseMyLocation}
-                        disabled={gettingLocation}
-                        className="px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 text-[10px] font-black uppercase tracking-widest flex items-center gap-1.5 hover:bg-emerald-500/20 transition-all cursor-pointer"
-                      >
-                        <Navigation className="w-3 h-3" />
-                        <span>{gettingLocation ? 'Locating...' : 'Use My GPS'}</span>
-                      </button>
+                      <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{t('property.gpsCoordinates', 'GPS Coordinates')}</span>
+                      <div className="flex items-center gap-2">
+                        {form.city && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const match = resolveCoordinatesFromInput(form.city);
+                              if (match) handleSyncPinToLocation(match);
+                            }}
+                            className="px-2.5 py-1 rounded-full bg-indigo-500/10 text-indigo-500 border border-indigo-500/20 text-[10px] font-black uppercase tracking-widest flex items-center gap-1 hover:bg-indigo-500/20 transition-all cursor-pointer"
+                            title="Center pin on current city"
+                          >
+                            <Compass className="w-3 h-3" />
+                            <span>Center on {form.city}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleUseMyLocation}
+                          disabled={gettingLocation}
+                          className="px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 text-[10px] font-black uppercase tracking-widest flex items-center gap-1.5 hover:bg-emerald-500/20 transition-all cursor-pointer"
+                        >
+                          <Navigation className="w-3 h-3" />
+                          <span>{gettingLocation ? 'Locating...' : 'Use My GPS'}</span>
+                        </button>
+                      </div>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
-                      <Field label="Latitude" type="number" step="any" value={form.location?.lat} onChange={v => set('location', { ...form.location, lat: v })} placeholder="12.9716" />
-                      <Field label="Longitude" type="number" step="any" value={form.location?.lng} onChange={v => set('location', { ...form.location, lng: v })} placeholder="77.5946" />
+                      <Field label="Latitude" type="number" step="any" value={form.location?.lat} onChange={v => { setIsPinCustomized(true); set('location', { ...form.location, lat: v }); }} placeholder="12.9716" />
+                      <Field label="Longitude" type="number" step="any" value={form.location?.lng} onChange={v => { setIsPinCustomized(true); set('location', { ...form.location, lng: v }); }} placeholder="77.5946" />
                     </div>
                   </div>
                 </div>
 
                 {/* Leaflet Interactive Map Container */}
                 <div className="space-y-2">
-                  <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground flex items-center gap-2">
-                    <span>Interactive Pin Drop</span>
-                    <span className="text-[9px] text-emerald-500 font-bold">(Drag pin or click map)</span>
-                  </label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground flex items-center gap-2">
+                      <span>{t('property.pinDrop', 'Interactive Pin Drop')}</span>
+                      <span className="text-[9px] text-emerald-500 font-bold">({t('property.dragPinOrClick', 'Drag pin or click map')})</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      {isPinCustomized && (
+                        <span className="text-[9px] text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
+                          ✓ Pin position confirmed
+                        </span>
+                      )}
+                      <span className="text-[10px] text-muted-foreground font-mono">
+                        {form.location?.lat !== undefined && !isNaN(Number(form.location.lat)) ? Number(form.location.lat).toFixed(4) : form.location?.lat}, {form.location?.lng !== undefined && !isNaN(Number(form.location.lng)) ? Number(form.location.lng).toFixed(4) : form.location?.lng}
+                      </span>
+                    </div>
+                  </div>
                   <div 
                     ref={mapContainerRef} 
-                    className="w-full h-72 sm:h-80 rounded-2xl border border-border overflow-hidden shadow-inner z-0 bg-muted" 
+                    className="relative w-full h-72 sm:h-80 rounded-2xl border border-border overflow-hidden shadow-inner z-0 bg-muted"
                   />
+                  {hasCoordMismatch && (
+                    <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-bold flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in">
+                      <div className="flex items-center gap-2">
+                        <Compass className="w-4 h-4 flex-shrink-0 text-amber-500" />
+                        <span>
+                          {isAtDefaultCoords
+                            ? <>Address indicates <strong>{activeDetected.matchedName}</strong>{activeDetected.city ? ` (${activeDetected.city})` : ''}, but pin is at Bengaluru default.</>
+                            : <>Address suggests locality <strong>{activeDetected.matchedName}</strong> (approx. {distFromPin} km from current pin). Click map to confirm exact spot or use this suggestion.</>}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleSyncPinToLocation(activeDetected)}
+                        className="px-3 py-1.5 rounded-xl bg-amber-500 text-white font-black text-[10px] uppercase tracking-wider hover:bg-amber-600 transition-all cursor-pointer whitespace-nowrap self-start sm:self-auto"
+                      >
+                        {isAtDefaultCoords ? `Center Pin on ${activeDetected.matchedName}` : `Approximate to ${activeDetected.matchedName}`}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </motion.div>
-          )}
+            );
+          })()}
 
           {/* TAB 4: MEDIA & 3D TOUR */}
           {activeTab === 'media' && (
             <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
               <div className="space-y-1">
-                <h3 className="text-sm font-black text-foreground uppercase tracking-widest">Section 4 — Visual Media Assets</h3>
-                <p className="text-xs text-muted-foreground">Upload property photos, video tours, and set the primary portfolio cover image.</p>
+                <h3 className="text-sm font-black text-foreground uppercase tracking-widest">{t('property.section4Media', 'Section 4 — Visual Media Assets')}</h3>
+                <p className="text-xs text-muted-foreground">{t('property.section4Desc', 'Upload property photos, video tours, and set the primary portfolio cover image.')}</p>
               </div>
+
+              {mediaUploadFailed && (
+                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-bold flex items-center justify-between gap-3 animate-in fade-in">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                    <span>Photo upload did not complete. Click Retry to upload selected assets.</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={handleRetryMediaUpload}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500 text-white font-black text-[10px] uppercase tracking-wider hover:bg-amber-600 transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    {loading ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                    <span>Retry</span>
+                  </button>
+                </div>
+              )}
 
               {/* Drag and Drop Zone */}
               <div
@@ -1313,9 +1581,9 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
                 </div>
                 <div className="space-y-1">
                   <p className="text-sm font-black text-foreground">
-                    {isDragActive ? 'Drop images or videos here...' : 'Click to Browse or Drag & Drop Media Files'}
+                    {isDragActive ? t('property.dropMediaHere', 'Drop images or videos here...') : t('property.clickBrowseMedia', 'Click to Browse or Drag & Drop Media Files')}
                   </p>
-                  <p className="text-xs text-muted-foreground">Supports JPEG, PNG, WebP images and MP4, WebM videos (up to 50MB each)</p>
+                  <p className="text-xs text-muted-foreground">{t('property.mediaFormatsSupported', 'Supports JPEG, PNG, WebP images and MP4, WebM videos (up to 50MB each)')}</p>
                 </div>
               </div>
 
@@ -1404,8 +1672,8 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
           {activeTab === 'seo' && (
             <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
               <div className="space-y-1">
-                <h3 className="text-sm font-black text-foreground uppercase tracking-widest">Section 5 — SEO & Social Meta</h3>
-                <p className="text-xs text-muted-foreground">Search engine discovery, snippet previews, and social media open graph cards.</p>
+                <h3 className="text-sm font-black text-foreground uppercase tracking-widest">{t('property.section5Seo', 'Section 5 — SEO & Social Meta')}</h3>
+                <p className="text-xs text-muted-foreground">{t('property.section5Desc', 'Search engine discovery, snippet previews, and social media open graph cards.')}</p>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -1417,7 +1685,7 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
 
               <div className="p-5 rounded-3xl bg-muted/40 border border-border space-y-3">
                 <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground flex items-center gap-1.5">
-                  <Globe className="w-3.5 h-3.5 text-emerald-500" /> Search Snippet Preview
+                  <Globe className="w-3.5 h-3.5 text-emerald-500" /> {t('property.searchSnippetPreview', 'Search Snippet Preview')}
                 </span>
                 <div className="space-y-1">
                   <p className="text-sm font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer truncate">
@@ -1442,7 +1710,7 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
             onClick={onClose}
             className="px-5 py-2.5 rounded-xl border border-border text-xs font-black uppercase tracking-wider text-muted-foreground hover:text-foreground hover:bg-muted transition-all cursor-pointer"
           >
-            Cancel
+            {t('common.cancel', 'Cancel')}
           </button>
 
           <div className="flex items-center gap-3">
@@ -1452,7 +1720,7 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
               onClick={(e) => handleSubmit(e, 'draft')}
               className="px-5 py-3 rounded-2xl border border-border text-foreground font-black text-xs hover:bg-muted transition-all disabled:opacity-50 cursor-pointer"
             >
-              Save Draft
+              {t('common.saveDraft', 'Save Draft')}
             </button>
             <button
               type="button"
@@ -1461,7 +1729,7 @@ export default function PropertyModal({ property, initialType = 'apartment', onC
               className="px-8 py-3 rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-500 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs tracking-wide shadow-lg shadow-emerald-500/20 flex items-center gap-2 transition-all disabled:opacity-50 cursor-pointer active:scale-95"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-              <span>{loading ? 'Processing Property...' : (property ? 'Save Changes' : 'Create & Publish Property')}</span>
+              <span>{loading ? t('property.processingProperty', 'Processing Property...') : (property ? t('property.saveChanges', 'Save Changes') : t('property.createPublishProperty', 'Create & Publish Property'))}</span>
               {!loading && <ArrowRight className="w-4 h-4" />}
             </button>
           </div>

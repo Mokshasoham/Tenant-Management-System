@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { STANDARD_EMAIL_FORMAT_REGEX } from '../services/emailProvider.js';
 
 const userSchema = new mongoose.Schema(
   {
@@ -20,7 +21,7 @@ const userSchema = new mongoose.Schema(
       unique: true,
       lowercase: true,
       trim: true,
-      match: [/^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w{2,})+$/, 'Invalid email format'],
+      match: [STANDARD_EMAIL_FORMAT_REGEX, 'Invalid email format'],
     },
     password: {
       type: String,
@@ -34,8 +35,12 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['admin', 'manager', 'tenant', 'technician', 'user'],
+      enum: ['super_admin', 'admin', 'manager', 'tenant', 'technician', 'user'],
       default: 'tenant',
+    },
+    isSuperAdmin: {
+      type: Boolean,
+      default: false,
     },
     technicianProfile: {
       employeeId: { type: String },
@@ -102,9 +107,9 @@ const userSchema = new mongoose.Schema(
       invitationSentAt: Date,
       activatedAt: Date,
       lastLoginAt: Date,
-      invitationToken: String,
-      invitationExpires: Date,
-      invitationTokenExpires: Date,
+      invitationToken: { type: String, select: false },
+      invitationExpires: { type: Date, select: false },
+      invitationTokenExpires: { type: Date, select: false },
       deviceId: String,
       devicePlatform: { type: String, enum: ['ios', 'android', 'web', null], default: null },
       lastKnownLocation: String,
@@ -118,6 +123,10 @@ const userSchema = new mongoose.Schema(
     avatar: {
       type: String,
       default: null,
+    },
+    tokenVersion: {
+      type: Number,
+      default: 0,
     },
     isActive: {
       type: Boolean,
@@ -159,14 +168,14 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
-    emailVerificationToken: String,
-    emailVerificationExpires: Date,
+    emailVerificationToken: { type: String, select: false },
+    emailVerificationExpires: { type: Date, select: false },
     googleId: {
       type: String,
       default: null,
       index: true,
     },
-    twoFactorSecret: String,
+    twoFactorSecret: { type: String, select: false },
     stripeAccountId: {
       type: String,
       default: null,
@@ -191,8 +200,8 @@ const userSchema = new mongoose.Schema(
     kycLegacyUrls: [{
       type: String,
     }],
-    passwordResetToken: String,
-    passwordResetExpires: Date,
+    passwordResetToken: { type: String, select: false },
+    passwordResetExpires: { type: Date, select: false },
     // Profile V2.0 Extended & Versioning Fields (100% Backward Compatible)
     avatarVersion: { type: Number, default: 1 },
     avatarUpdatedAt: { type: Date, default: null },
@@ -279,6 +288,28 @@ const userSchema = new mongoose.Schema(
   }
 );
 
+// Sanitize sensitive authentication tokens and secrets on serialization
+const sanitizeUserSerialization = (doc, ret) => {
+  if (ret) {
+    delete ret.password;
+    delete ret.twoFactorSecret;
+    delete ret.passwordResetToken;
+    delete ret.passwordResetExpires;
+    delete ret.emailVerificationToken;
+    delete ret.emailVerificationExpires;
+    if (ret.technicianProfile) {
+      delete ret.technicianProfile.invitationToken;
+      delete ret.technicianProfile.invitationExpires;
+      delete ret.technicianProfile.invitationTokenExpires;
+    }
+  }
+  return ret;
+};
+
+userSchema.set('toJSON', { transform: sanitizeUserSerialization });
+userSchema.set('toObject', { transform: sanitizeUserSerialization });
+
+
 // Index for fast queries
 userSchema.index({ email: 1 });
 userSchema.index({ role: 1 });
@@ -291,18 +322,35 @@ userSchema.post('deleteOne', { document: true, query: false }, async function ()
     const FileMetadata = mongoose.model('FileMetadata');
     const ProfileAudit = mongoose.model('ProfileAudit');
     const { deleteFileFromStorage } = await import('../services/fileService.js');
-    
-    // Find all FileMetadata records uploaded by this user (KYC, avatars)
+    const path = (await import('path')).default;
+    const seenIds = new Set();
+
+    // Restrict strictly to user-owned files (never delete shared property media, leases, or invoices uploaded by this user)
     const relatedFiles = await FileMetadata.find({
       $or: [
-        { uploader: this._id },
-        { relatedEntity: this._id, relatedModel: 'User' }
+        { relatedEntity: this._id, relatedModel: 'User' },
+        { uploader: this._id, category: { $in: ['kyc', 'avatars'] } },
       ]
     });
     for (const meta of relatedFiles) {
-      const cleanFilename = meta.key ? meta.key.split('/').pop() : meta.filename;
-      await deleteFileFromStorage(meta.key, cleanFilename);
-      await meta.deleteOne();
+      if (!meta || !meta._id) continue;
+      const idKey = String(meta._id);
+      if (seenIds.has(idKey)) continue;
+      seenIds.add(idKey);
+
+      try {
+        const cleanFilename = meta.key ? path.basename(meta.key) : meta.filename;
+        await deleteFileFromStorage(meta.key, cleanFilename, {
+          storageProvider: meta.storageProvider,
+          storageBucket: meta.storageBucket,
+          url: meta.url,
+        });
+      } catch (fileErr) {
+        console.error(
+          `[User.post(deleteOne)] File cleanup failed (fileId=${meta._id}, provider=${meta.storageProvider || 'unknown'}, bucket=${meta.storageBucket || 'none'}, key=${meta.key}):`,
+          fileErr.message
+        );
+      }
     }
 
     // Clean up ProfileAudit logs for this user

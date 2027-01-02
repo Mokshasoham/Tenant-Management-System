@@ -18,6 +18,7 @@ import logger from '../platform/logging/logger.js';
 import eventBus from '../platform/events/eventBus.js';
 import { EventTypes } from '../platform/events/eventTypes.js';
 import { AppError } from '../utils/errorHandling.js';
+import { verifyEntityVerificationAccess } from '../utils/verificationAuthHelper.js';
 
 export class VerificationService {
   // ── Number Generator ─────────────────────────────────────────────
@@ -706,14 +707,28 @@ export class VerificationService {
     return await verificationRepository.findPendingQueue(options);
   }
 
-  async getLatestByEntity(entityType, entityId) {
+  async getLatestByEntity(entityType, entityId, caller = null) {
     if (!entityId || !mongoose.Types.ObjectId.isValid(String(entityId))) {
       return null;
+    }
+    if (!caller) {
+      throw new AppError('Caller context is required to access entity verification data', 403);
+    }
+    const isInternal = caller.isInternal === true || caller.role === 'system';
+    if (!isInternal) {
+      await verifyEntityVerificationAccess({ user: caller }, entityType, entityId);
     }
     return await verificationRepository.findLatestByEntity(entityType, entityId);
   }
 
-  async getHistoryByEntity(entityType, entityId) {
+  async getHistoryByEntity(entityType, entityId, caller = null) {
+    if (!caller) {
+      throw new AppError('Caller context is required to access entity verification data', 403);
+    }
+    const isInternal = caller.isInternal === true || caller.role === 'system';
+    if (!isInternal) {
+      await verifyEntityVerificationAccess({ user: caller }, entityType, entityId);
+    }
     return await verificationRepository.findHistoryByEntity(entityType, entityId);
   }
 
@@ -960,36 +975,111 @@ export class VerificationService {
 
   // ── Scheduled Maintenance Sweep ──────────────────────────────
 
-  async runVerificationMaintenanceJobs() {
+  async runVerificationMaintenanceJobs(options = {}) {
     if (this._isMaintenanceRunning) {
       logger.warn('[VerificationService] Scheduled maintenance job is already running, skipping overlapping execution.');
       return { skipped: true, reason: 'OVERLAPPING_EXECUTION' };
+    }
+
+    const { abortSignal, isShuttingDown } = options;
+    const shouldHalt = () => Boolean(
+      abortSignal?.aborted || (typeof isShuttingDown === 'function' ? isShuttingDown() : isShuttingDown)
+    );
+
+    if (shouldHalt()) {
+      logger.warn('[VerificationService] Maintenance sweep skipped before starting due to abort signal or shutdown.');
+      return { skipped: true, reason: abortSignal?.aborted ? 'ABORTED' : 'SHUTTING_DOWN' };
     }
 
     this._isMaintenanceRunning = true;
     try {
       logger.info('[VerificationService] Starting daily verification maintenance sweep...');
 
-      const abandonedRes = await videoKycService.reconcileAbandonedSessions();
-      const videoKycPurgeRes = await videoKycService.purgeExpiredVideoKYCMetadata();
-      const facialPurgeRes = await facialVerificationService.purgeExpiredBiometricMetadata();
-      const fraudPurgeRes = await fraudDetectionService.purgeExpiredFraudMetadata();
-      const sanctionMonitoringRes = await sanctionScreeningService.runContinuousMonitoring();
-      const sanctionPurgeRes = await sanctionScreeningService.purgeExpiredSanctionMetadata();
-      const fusionPurgeRes = await evidenceFusionService.purgeExpiredFusionMetadata();
-      const recertificationRes = await complianceLedgerService.triggerRecertificationSweep();
+      let abandonedRes = null;
+      let videoKycPurgeRes = null;
+      let facialPurgeRes = null;
+      let fraudPurgeRes = null;
+      let sanctionMonitoringRes = null;
+      let sanctionPurgeRes = null;
+      let fusionPurgeRes = null;
+      let recertificationRes = null;
+      let haltedEarly = false;
 
-      logger.info('[VerificationService] Completed verification maintenance sweep safely.');
+      // Step 1: Reconcile abandoned Video KYC sessions
+      abandonedRes = await videoKycService.reconcileAbandonedSessions();
+
+      // Safe step boundary
+      if (shouldHalt()) {
+        haltedEarly = true;
+      } else {
+        // Step 2: Purge expired Video KYC metadata
+        videoKycPurgeRes = await videoKycService.purgeExpiredVideoKYCMetadata();
+      }
+
+      // Safe step boundary
+      if (!haltedEarly && shouldHalt()) {
+        haltedEarly = true;
+      } else if (!haltedEarly) {
+        // Step 3: Purge expired Biometric metadata
+        facialPurgeRes = await facialVerificationService.purgeExpiredBiometricMetadata();
+      }
+
+      // Safe step boundary
+      if (!haltedEarly && shouldHalt()) {
+        haltedEarly = true;
+      } else if (!haltedEarly) {
+        // Step 4: Purge expired Fraud metadata
+        fraudPurgeRes = await fraudDetectionService.purgeExpiredFraudMetadata();
+      }
+
+      // Safe step boundary
+      if (!haltedEarly && shouldHalt()) {
+        haltedEarly = true;
+      } else if (!haltedEarly) {
+        // Step 5: Run continuous sanction screening
+        sanctionMonitoringRes = await sanctionScreeningService.runContinuousMonitoring(options);
+      }
+
+      // Safe step boundary
+      if (!haltedEarly && shouldHalt()) {
+        haltedEarly = true;
+      } else if (!haltedEarly) {
+        // Step 6: Purge expired sanction metadata
+        sanctionPurgeRes = await sanctionScreeningService.purgeExpiredSanctionMetadata(options);
+      }
+
+      // Safe step boundary
+      if (!haltedEarly && shouldHalt()) {
+        haltedEarly = true;
+      } else if (!haltedEarly) {
+        // Step 7: Purge expired fusion metadata
+        fusionPurgeRes = await evidenceFusionService.purgeExpiredFusionMetadata(options);
+      }
+
+      // Safe step boundary
+      if (!haltedEarly && shouldHalt()) {
+        haltedEarly = true;
+      } else if (!haltedEarly) {
+        // Step 8: Trigger recertification sweep
+        recertificationRes = await complianceLedgerService.triggerRecertificationSweep(options);
+      }
+
+      if (haltedEarly) {
+        logger.warn('[VerificationService] Verification maintenance sweep halted at safe boundary due to cancellation or shutdown.');
+      } else {
+        logger.info('[VerificationService] Completed verification maintenance sweep safely.');
+      }
 
       return {
         success: true,
+        aborted: haltedEarly,
         abandonedSessionsReconciled: abandonedRes?.modifiedCount || 0,
         videoKycMetadataPurged: videoKycPurgeRes?.modifiedCount || 0,
         facialMetadataPurged: facialPurgeRes?.modifiedCount || 0,
         fraudMetadataPurged: fraudPurgeRes?.modifiedCount || 0,
         sanctionMonitoring: sanctionMonitoringRes?.status || 'COMPLETED',
-        sanctionMetadataPurged: sanctionPurgeRes?.purgedCount || 0,
-        fusionMetadataPurged: fusionPurgeRes || 0,
+        sanctionMetadataPurged: sanctionPurgeRes?.purgedCount ?? sanctionPurgeRes ?? 0,
+        fusionMetadataPurged: fusionPurgeRes?.purgedCount ?? fusionPurgeRes ?? 0,
         recertificationSweep: recertificationRes || {},
       };
     } catch (err) {

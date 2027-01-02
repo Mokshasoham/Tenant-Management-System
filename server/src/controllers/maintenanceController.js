@@ -1,5 +1,6 @@
 import crypto from 'crypto';
-import Razorpay from 'razorpay';
+import mongoose from 'mongoose';
+import Maintenance from '../models/Maintenance.js';
 import maintenanceService from '../services/maintenanceService.js';
 import maintenanceRepository from '../repositories/maintenanceRepository.js';
 import * as maintenanceTicketService from '../services/maintenanceTicketService.js';
@@ -13,6 +14,13 @@ import Payment from '../models/Payment.js';
 import PaymentTransaction from '../models/PaymentTransaction.js';
 import Notification from '../models/Notification.js';
 import { getPlatformFeeConfig } from '../services/platformFeeService.js';
+import {
+  isMockPaymentsEnabled,
+  getRazorpayClient,
+  createMockMaintenanceOrder,
+  verifyMockSignature,
+  verifyMockPayment
+} from '../services/paymentGatewayService.js';
 import { AppError, asyncHandler } from '../utils/errorHandling.js';
 import logger from '../utils/logger.js';
 
@@ -24,9 +32,65 @@ function getRequestMeta(req) {
 }
 
 import { getAuthenticatedUserId, getManagerPropertyIds } from '../utils/managerHelper.js';
+import { normalizePagination, escapeRegex } from '../utils/paginationHelper.js';
+
+export const verifyMaintenanceTicketAccess = async (req, ticket) => {
+    if (!ticket) throw new AppError('Maintenance request not found', 404);
+
+    const reqUser = req.user;
+    const isSuperAdmin = reqUser?.isSuperAdmin === true || reqUser?.role === 'super_admin';
+    const isAdmin = isSuperAdmin || reqUser?.role === 'admin';
+
+    if (isAdmin) {
+        return true;
+    }
+
+    const userId = (getAuthenticatedUserId(req) || reqUser?._id || reqUser?.id)?.toString();
+
+    if (reqUser?.role === 'manager') {
+        const propIds = await getManagerPropertyIds(userId);
+        const ticketPropId = (ticket.property?._id || ticket.property)?.toString();
+        if (!ticketPropId || !propIds.map(String).includes(ticketPropId)) {
+            throw new AppError('Forbidden: Access denied to this maintenance request', 403);
+        }
+        return true;
+    }
+
+    if (reqUser?.role === 'technician') {
+        const assignedTechId = (ticket.assignedTo?._id || ticket.assignedTo || ticket.technicianId?._id || ticket.technicianId)?.toString();
+        if (!assignedTechId || assignedTechId !== userId) {
+            throw new AppError('Forbidden: You are not assigned to this maintenance ticket', 403);
+        }
+        return true;
+    }
+
+    if (reqUser?.role === 'tenant') {
+        const requesterId = (ticket.requestedBy?._id || ticket.requestedBy)?.toString();
+        const tenantDocId = (ticket.tenant?._id || ticket.tenant)?.toString();
+
+        let isAuthorizedTenant = Boolean(requesterId && requesterId === userId);
+
+        if (!isAuthorizedTenant) {
+            const user = await User.findById(userId).select('email');
+            const tenants = await Tenant.find({ email: user?.email || reqUser?.email });
+            const tenantIds = tenants.map(t => t._id.toString());
+            if (tenantDocId && tenantIds.includes(tenantDocId)) {
+                isAuthorizedTenant = true;
+            }
+        }
+
+        if (!isAuthorizedTenant) {
+            throw new AppError('Forbidden: Access denied to this maintenance request', 403);
+        }
+        return true;
+    }
+
+    throw new AppError('Forbidden: Access denied to this maintenance request', 403);
+};
 
 export const getAllRequests = asyncHandler(async (req, res) => {
-    const { page = 1, limit = 20, status, priority, category, emergencyOnly, slaBreached, search } = req.query;
+    const { status, priority, category, emergencyOnly, slaBreached, search } = req.query;
+    const { page, limit, skip } = normalizePagination(req.query, { defaultLimit: 20, maxLimit: 100 });
     const user = req.user;
     const filter = {};
 
@@ -42,7 +106,7 @@ export const getAllRequests = asyncHandler(async (req, res) => {
             return res.status(200).json({
                 success: true,
                 data: [],
-                pagination: { page: parseInt(page), limit: parseInt(limit), total: 0, pages: 0 },
+                pagination: { page, limit, total: 0, pages: 0 },
             });
         }
         if (filter.property) {
@@ -50,7 +114,7 @@ export const getAllRequests = asyncHandler(async (req, res) => {
                 return res.status(200).json({
                     success: true,
                     data: [],
-                    pagination: { page: parseInt(page), limit: parseInt(limit), total: 0, pages: 0 },
+                    pagination: { page, limit, total: 0, pages: 0 },
                 });
             }
         } else {
@@ -78,16 +142,16 @@ export const getAllRequests = asyncHandler(async (req, res) => {
     }
 
     if (search) {
+      const safeSearch = escapeRegex(search.trim());
       filter.$or = [
-        { title: { $regex: search, $options: 'i' } },
-        { description: { $regex: search, $options: 'i' } },
-        { unit: { $regex: search, $options: 'i' } }
+        { title: { $regex: safeSearch, $options: 'i' } },
+        { description: { $regex: safeSearch, $options: 'i' } },
+        { unit: { $regex: safeSearch, $options: 'i' } }
       ];
     }
 
-    const skip = (page - 1) * limit;
     const [requests, total] = await Promise.all([
-        maintenanceRepository.findWithFilters(filter, skip, parseInt(limit)),
+        maintenanceRepository.findWithFilters(filter, skip, limit),
         maintenanceRepository.countWithFilters(filter),
     ]);
 
@@ -100,7 +164,7 @@ export const getAllRequests = asyncHandler(async (req, res) => {
     res.status(200).json({
         success: true,
         data: requests,
-        pagination: { page: parseInt(page), limit: parseInt(limit), total, pages: Math.ceil(total / limit) },
+        pagination: { page, limit, total, pages: Math.ceil(total / limit) },
     });
 });
 
@@ -108,13 +172,7 @@ export const getRequestById = asyncHandler(async (req, res) => {
     const request = await maintenanceRepository.findById(req.params.id);
     if (!request) throw new AppError('Maintenance request not found', 404);
 
-    if (req.user?.role === 'manager') {
-        const propIds = await getManagerPropertyIds(getAuthenticatedUserId(req));
-        const reqPropId = request.property?._id ? request.property._id.toString() : request.property?.toString();
-        if (reqPropId && !propIds.map(String).includes(reqPropId)) {
-            throw new AppError('Forbidden: Access denied to this maintenance request', 403);
-        }
-    }
+    await verifyMaintenanceTicketAccess(req, request);
 
     res.status(200).json({ success: true, data: request });
 });
@@ -125,8 +183,31 @@ export const createRequest = asyncHandler(async (req, res) => {
     res.status(201).json({ success: true, message: 'Maintenance request submitted', data: request });
 });
 
+/**
+ * Pre-upload ticket authorization middleware (Phase 4E.5 - Multer stream protection).
+ * Enforces ticket access checks before Multer buffers or stores upload streams.
+ */
+export const authorizeTicketUploadAccess = asyncHandler(async (req, res, next) => {
+    const { id } = req.params;
+    if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+        throw new AppError('Invalid maintenance ticket ID format', 400);
+    }
+    const Maintenance = (await import('../models/Maintenance.js')).default;
+    const ticket = await Maintenance.findById(id);
+    if (!ticket) {
+        throw new AppError('Maintenance request not found', 404);
+    }
+    await verifyMaintenanceTicketAccess(req, ticket);
+    req.ticket = ticket;
+    next();
+});
+
 export const uploadAttachments = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const request = req.ticket || (await maintenanceRepository.findById(id));
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const files = req.files || (req.file ? [req.file] : []);
     const updated = await maintenanceService.uploadAttachments(id, files);
     res.status(200).json({ success: true, message: 'Attachments uploaded successfully', data: updated });
@@ -134,10 +215,14 @@ export const uploadAttachments = asyncHandler(async (req, res) => {
 
 export const deleteAttachment = asyncHandler(async (req, res) => {
     const { id } = req.params;
-    const { attachmentUrl } = req.body;
-    if (!attachmentUrl) throw new AppError('attachmentUrl is required', 400);
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
 
-    const updated = await maintenanceService.deleteAttachment(id, attachmentUrl);
+    const { attachmentUrl, fileId } = req.body;
+    if (!attachmentUrl && !fileId) throw new AppError('fileId or attachmentUrl is required', 400);
+
+    const updated = await maintenanceService.deleteAttachment(id, attachmentUrl, fileId);
     res.status(200).json({ success: true, message: 'Attachment deleted', data: updated });
 });
 
@@ -146,12 +231,26 @@ export const updateStatus = asyncHandler(async (req, res) => {
     const { status, note } = req.body;
     if (!status) throw new AppError('Status is required', 400);
 
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
+    if (req.user?.role === 'tenant') {
+        if (status !== 'cancelled' && status !== 'resolved') {
+            throw new AppError('Forbidden: Tenants can only cancel their own maintenance requests', 403);
+        }
+    }
+
     const updated = await maintenanceService.updateStatus(id, status, req.user, note);
     res.status(200).json({ success: true, message: 'Status updated', data: updated });
 });
 
 export const updateRequest = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const existing = await maintenanceRepository.findById(id);
+    if (!existing) throw new AppError('Request not found', 404);
+    await verifyMaintenanceTicketAccess(req, existing);
+
     const updateData = { ...req.body };
 
     if (updateData.status === 'resolved' || updateData.status === 'completed') {
@@ -167,18 +266,23 @@ export const updateRequest = asyncHandler(async (req, res) => {
 
 export const addNote = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const { text, attachmentUrl } = req.body;
 
     if (!text?.trim()) throw new AppError('Comment text is required', 400);
 
-    const request = await maintenanceService.addComment(id, text, req.user, attachmentUrl);
-    res.status(201).json({ success: true, message: 'Comment added', data: request });
+    const updated = await maintenanceService.addComment(id, text, req.user, attachmentUrl);
+    res.status(201).json({ success: true, message: 'Comment added', data: updated });
 });
 
 export const getTimeline = asyncHandler(async (req, res) => {
     const { id } = req.params;
     const request = await maintenanceRepository.findById(id);
     if (!request) throw new AppError('Request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
 
     res.status(200).json({
         success: true,
@@ -190,6 +294,7 @@ export const getComments = asyncHandler(async (req, res) => {
     const { id } = req.params;
     const request = await maintenanceRepository.findById(id);
     if (!request) throw new AppError('Request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
 
     res.status(200).json({
         success: true,
@@ -199,6 +304,10 @@ export const getComments = asyncHandler(async (req, res) => {
 
 export const addRating = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const { score, rating, feedback, comment, tags, wouldRecommend } = req.body;
 
     const finalScore = Number(rating || score);
@@ -220,6 +329,10 @@ export const addRating = asyncHandler(async (req, res) => {
 });
 
 export const deleteRequest = asyncHandler(async (req, res) => {
+    const existing = await maintenanceRepository.findById(req.params.id);
+    if (!existing) throw new AppError('Request not found', 404);
+    await verifyMaintenanceTicketAccess(req, existing);
+
     const request = await maintenanceRepository.delete(req.params.id);
     if (!request) throw new AppError('Request not found', 404);
     res.status(200).json({ success: true, message: 'Request deleted' });
@@ -227,7 +340,16 @@ export const deleteRequest = asyncHandler(async (req, res) => {
 
 export const getStats = asyncHandler(async (req, res) => {
     const userId = req.user.userId || req.user._id || req.user.id;
-    const filter = req.user.role === 'tenant' ? { requestedBy: userId } : {};
+    let filter = {};
+
+    if (req.user.role === 'tenant') {
+        filter.requestedBy = userId;
+    } else if (req.user.role === 'technician') {
+        filter.assignedTo = userId;
+    } else if (req.user.role === 'manager') {
+        const propIds = await getManagerPropertyIds(userId);
+        filter.property = { $in: propIds };
+    }
 
     const [open, in_progress, resolved, total, emergency] = await Promise.all([
         maintenanceRepository.countWithFilters({ ...filter, status: { $in: ['open', 'submitted', 'manager_review'] } }),
@@ -257,20 +379,28 @@ export const getStats = asyncHandler(async (req, res) => {
 
 export const addInternalNote = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const { text, attachmentUrl } = req.body;
     if (!text?.trim()) throw new AppError('Internal note text is required', 400);
 
-    const request = await maintenanceService.addInternalNote(id, text, req.user, attachmentUrl);
-    res.status(201).json({ success: true, message: 'Internal note added', data: request });
+    const updated = await maintenanceService.addInternalNote(id, text, req.user, attachmentUrl);
+    res.status(201).json({ success: true, message: 'Internal note added', data: updated });
 });
 
 export const escalateTicket = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const { reason } = req.body;
     if (!reason?.trim()) throw new AppError('Escalation reason is required', 400);
 
-    const request = await maintenanceService.escalateTicket(id, reason, req.user);
-    res.status(200).json({ success: true, message: 'Ticket escalated to emergency', data: request });
+    const updated = await maintenanceService.escalateTicket(id, reason, req.user);
+    res.status(200).json({ success: true, message: 'Ticket escalated to emergency', data: updated });
 });
 
 export const mergeTicket = asyncHandler(async (req, res) => {
@@ -278,22 +408,34 @@ export const mergeTicket = asyncHandler(async (req, res) => {
     const { targetId } = req.body;
     if (!targetId) throw new AppError('Target ticket ID is required', 400);
 
-    const request = await maintenanceService.mergeTicket(id, targetId, req.user);
-    res.status(200).json({ success: true, message: 'Ticket merged successfully', data: request });
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
+    const target = await maintenanceRepository.findById(targetId);
+    if (!target) throw new AppError('Target maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, target);
+
+    const updated = await maintenanceService.mergeTicket(id, targetId, req.user);
+    res.status(200).json({ success: true, message: 'Ticket merged successfully', data: updated });
 });
 
 export const updateCosts = asyncHandler(async (req, res) => {
     const { id } = req.params;
-    const costData = req.body;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
 
-    const request = await maintenanceService.updateCostTracking(id, costData, req.user);
-    res.status(200).json({ success: true, message: 'Cost tracking updated', data: request });
+    const costData = req.body;
+    const updated = await maintenanceService.updateCostTracking(id, costData, req.user);
+    res.status(200).json({ success: true, message: 'Cost tracking updated', data: updated });
 });
 
 export const getAuditTrail = asyncHandler(async (req, res) => {
     const { id } = req.params;
     const request = await maintenanceRepository.findById(id);
     if (!request) throw new AppError('Request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
 
     res.status(200).json({
         success: true,
@@ -305,6 +447,7 @@ export const getRelatedTickets = asyncHandler(async (req, res) => {
     const { id } = req.params;
     const request = await maintenanceRepository.findById(id);
     if (!request) throw new AppError('Request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
 
     const filter = {
         _id: { $ne: id },
@@ -324,10 +467,13 @@ export const getRelatedTickets = asyncHandler(async (req, res) => {
 
 export const updateChecklist = asyncHandler(async (req, res) => {
     const { id } = req.params;
-    const checklistData = req.body;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Ticket not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
 
-    const request = await maintenanceService.updateChecklist(id, checklistData, req.user);
-    res.status(200).json({ success: true, message: 'Completion checklist updated', data: request });
+    const checklistData = req.body;
+    const updated = await maintenanceService.updateChecklist(id, checklistData, req.user);
+    res.status(200).json({ success: true, message: 'Completion checklist updated', data: updated });
 });
 
 export const getManagerDashboard = asyncHandler(async (req, res) => {
@@ -351,11 +497,12 @@ export const uploadPhasePhotos = asyncHandler(async (req, res) => {
     }
 
     const Maintenance = (await import('../models/Maintenance.js')).default;
-    const storageProvider = (await import('../platform/storage/storageProvider.js')).default;
-    const FileStorage = (await import('../models/FileStorage.js')).default;
+    const { uploadFileBuffer, deleteFileFromStorage } = await import('../services/fileService.js');
+    const path = (await import('path')).default;
 
-    const ticket = await Maintenance.findById(id);
+    const ticket = req.ticket || (await Maintenance.findById(id));
     if (!ticket) throw new AppError('Maintenance ticket not found', 404);
+    await verifyMaintenanceTicketAccess(req, ticket);
 
     if (phase === 'after') {
         const hasBefore = (ticket.beforePhotos && ticket.beforePhotos.length > 0) || (ticket.attachments && ticket.attachments.length > 0);
@@ -367,54 +514,77 @@ export const uploadPhasePhotos = asyncHandler(async (req, res) => {
     const files = req.files || (req.file ? [req.file] : []);
     if (!files.length) throw new AppError('No files uploaded', 400);
 
+    const uploaderId = req.user?.userId || req.user?._id || req.user?.id || null;
     const uploadedRecords = [];
-    for (const file of files) {
-        const timestamp = Date.now();
-        const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const filename = `${phase}_${id}_${timestamp}_${safeName}`;
-        const result = await storageProvider.upload(file.buffer, filename, file.mimetype, 'maintenance');
+    const newlyCreatedFiles = [];
 
-        // Store file buffer into MongoDB FileStorage collection for permanent fallback serving
-        try {
-            await FileStorage.findOneAndUpdate(
-                { filename },
-                {
-                    filename,
-                    category: 'maintenance',
-                    mimeType: file.mimetype,
-                    size: file.size,
-                    data: file.buffer,
-                    uploadedAt: new Date()
-                },
-                { upsert: true, new: true }
-            );
-        } catch (dbErr) {
-            console.warn('[uploadPhasePhotos] FileStorage DB backup warning:', dbErr.message);
+    try {
+        for (const file of files) {
+            const timestamp = Date.now();
+            const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+            const filename = `${phase}_${id}_${timestamp}_${safeName}`;
+            const fileRecord = await uploadFileBuffer({
+                buffer: file.buffer,
+                filename,
+                mimeType: file.mimetype,
+                category: 'maintenance',
+                uploaderId,
+                relatedEntityId: ticket._id,
+                relatedModelName: 'Maintenance',
+            });
+
+            if (fileRecord && !fileRecord._isDeduplicated && fileRecord.key) {
+                newlyCreatedFiles.push({
+                    key: fileRecord.key,
+                    filename: path.basename(fileRecord.key),
+                    storageProvider: fileRecord.storageProvider,
+                    storageBucket: fileRecord.storageBucket || null,
+                    url: fileRecord.url,
+                });
+            }
+
+            uploadedRecords.push({
+                fileId: fileRecord._id,
+                url: fileRecord.url,
+                filename: file.originalname,
+                mimeType: file.mimetype,
+                fileSizeBytes: file.size,
+                storageProvider: fileRecord.storageProvider,
+                storageBucket: fileRecord.storageBucket || null,
+                storageKey: fileRecord.key || null,
+                uploadedAt: new Date()
+            });
         }
 
-        const record = {
-            url: result.url,
-            filename: file.originalname,
-            mimeType: file.mimetype,
-            fileSizeBytes: file.size,
-            uploadedAt: new Date()
-        };
-        uploadedRecords.push(record);
+        if (!ticket.beforePhotos) ticket.beforePhotos = [];
+        if (!ticket.duringPhotos) ticket.duringPhotos = [];
+        if (!ticket.afterPhotos) ticket.afterPhotos = [];
+
+        const fieldName = `${phase}Photos`;
+        ticket[fieldName].push(...uploadedRecords);
+        if (!ticket.images) ticket.images = [];
+        ticket.images.push(...uploadedRecords.map(r => r.url));
+
+        if (!ticket.fieldChecklist) ticket.fieldChecklist = {};
+        ticket.fieldChecklist.photosTaken = { done: true, at: new Date() };
+
+        await ticket.save();
+    } catch (err) {
+        // Roll back ONLY newly created non-deduplicated objects
+        for (const item of newlyCreatedFiles) {
+            try {
+                await deleteFileFromStorage(item.key, item.filename, {
+                    storageProvider: item.storageProvider,
+                    storageBucket: item.storageBucket,
+                    url: item.url,
+                    forceMetadataCleanup: true, // Strictly pre-commit rollback
+                });
+            } catch (rollbackErr) {
+                logger.error(`[uploadPhasePhotos Rollback] Failed to clean up ${item.key} (provider=${item.storageProvider}, bucket=${item.storageBucket}): ${rollbackErr.message}`);
+            }
+        }
+        throw err;
     }
-
-    if (!ticket.beforePhotos) ticket.beforePhotos = [];
-    if (!ticket.duringPhotos) ticket.duringPhotos = [];
-    if (!ticket.afterPhotos) ticket.afterPhotos = [];
-
-    const fieldName = `${phase}Photos`;
-    ticket[fieldName].push(...uploadedRecords);
-    if (!ticket.images) ticket.images = [];
-    ticket.images.push(...uploadedRecords.map(r => r.url));
-
-    if (!ticket.fieldChecklist) ticket.fieldChecklist = {};
-    ticket.fieldChecklist.photosTaken = { done: true, at: new Date() };
-
-    await ticket.save();
 
     res.status(200).json({
         success: true,
@@ -425,26 +595,85 @@ export const uploadPhasePhotos = asyncHandler(async (req, res) => {
 
 export const deletePhasePhoto = asyncHandler(async (req, res) => {
     const { id, phase } = req.params;
-    const { photoUrl } = req.body;
+    const { photoUrl, fileId } = req.body;
     if (!['before', 'during', 'after'].includes(phase)) {
         throw new AppError("Photo phase must be 'before', 'during', or 'after'", 400);
     }
-    if (!photoUrl) throw new AppError('Photo URL is required for deletion', 400);
-
-    const Maintenance = (await import('../models/Maintenance.js')).default;
-    const ticket = await Maintenance.findById(id);
-    if (!ticket) throw new AppError('Maintenance ticket not found', 404);
-
-    const fieldName = `${phase}Photos`;
-    if (Array.isArray(ticket[fieldName])) {
-        ticket[fieldName] = ticket[fieldName].filter(p => {
-            const pUrl = typeof p === 'string' ? p : p.url;
-            return pUrl !== photoUrl && !pUrl?.endsWith(photoUrl) && !photoUrl?.endsWith(pUrl);
-        });
+    if (!fileId && !photoUrl) {
+        throw new AppError('fileId or photoUrl is required for deletion', 400);
     }
 
-    if (Array.isArray(ticket.images)) {
-        ticket.images = ticket.images.filter(img => img !== photoUrl && !img?.endsWith(photoUrl) && !photoUrl?.endsWith(img));
+    const mongoose = (await import('mongoose')).default;
+    const path = (await import('path')).default;
+    if (fileId && !mongoose.Types.ObjectId.isValid(fileId)) {
+        throw new AppError('Invalid fileId format', 400);
+    }
+
+    const Maintenance = (await import('../models/Maintenance.js')).default;
+    const ticket = req.ticket || (await Maintenance.findById(id));
+    if (!ticket) throw new AppError('Maintenance ticket not found', 404);
+    await verifyMaintenanceTicketAccess(req, ticket);
+
+    const fieldName = `${phase}Photos`;
+    const photos = Array.isArray(ticket[fieldName]) ? ticket[fieldName] : [];
+
+    // Strict exact matching only (prioritize validated fileId; NEVER use endsWith/partial suffix matching)
+    const matchedIndices = [];
+    for (let i = 0; i < photos.length; i++) {
+        const p = photos[i];
+        const pUrl = typeof p === 'string' ? p : p?.url;
+        if (fileId) {
+            const pFileId = p?.fileId ? String(p.fileId) : '';
+            const canonicalUrl = `/api/files/download/${String(fileId)}`;
+            if (pFileId === String(fileId) || pUrl === canonicalUrl) {
+                matchedIndices.push(i);
+            }
+        } else if (typeof photoUrl === 'string' && photoUrl.length > 0 && pUrl === photoUrl) {
+            matchedIndices.push(i);
+        }
+    }
+
+    if (matchedIndices.length === 0) {
+        throw new AppError('Photo not found in this ticket', 404);
+    }
+    if (matchedIndices.length > 1) {
+        throw new AppError('Multiple photos matched; specify fileId to delete safely.', 409);
+    }
+
+    const matchedIndex = matchedIndices[0];
+    const matchedPhoto = photos[matchedIndex];
+    const matchedUrl = typeof matchedPhoto === 'string' ? matchedPhoto : matchedPhoto?.url;
+
+    // Resolve authoritative FileMetadata BEFORE deleting storage or mutating ticket arrays
+    const FileMetadata = (await import('../models/FileMetadata.js')).default;
+    const { deleteFileFromStorage } = await import('../services/fileService.js');
+    const rawFileId = fileId
+        || matchedPhoto?.fileId
+        || (matchedUrl?.includes('/api/files/download/') ? matchedUrl.split('/api/files/download/')[1]?.split('?')[0]?.trim() : null);
+
+    let meta = null;
+    if (rawFileId && mongoose.Types.ObjectId.isValid(rawFileId)) {
+        meta = await FileMetadata.findById(rawFileId);
+    } else if (matchedUrl) {
+        meta = await FileMetadata.findOne({ url: matchedUrl });
+    }
+
+    if (!meta) {
+        logger.error(`[deletePhasePhoto] Missing FileMetadata for ticket ${id}, phase ${phase}, fileId=${rawFileId || 'none'}. Refusing delete to preserve reference.`);
+        throw new AppError('Cannot delete photo: file metadata not found; ticket reference preserved for recovery.', 409);
+    }
+
+    const cleanName = meta.key ? path.basename(meta.key) : meta.filename;
+    await deleteFileFromStorage(meta.key, cleanName, {
+        storageProvider: meta.storageProvider,
+        storageBucket: meta.storageBucket,
+        url: meta.url,
+    });
+
+    ticket[fieldName].splice(matchedIndex, 1);
+
+    if (Array.isArray(ticket.images) && matchedUrl) {
+        ticket.images = ticket.images.filter(img => img !== matchedUrl);
     }
 
     await ticket.save();
@@ -464,8 +693,9 @@ export const overrideCheckInGps = asyncHandler(async (req, res) => {
     const managerId = req.user.userId || req.user._id || req.user.id;
     const Maintenance = (await import('../models/Maintenance.js')).default;
 
-    const ticket = await Maintenance.findById(id);
+    const ticket = req.ticket || (await Maintenance.findById(id));
     if (!ticket) throw new AppError('Ticket not found', 404);
+    await verifyMaintenanceTicketAccess(req, ticket);
 
     if (!ticket.checkIn) {
         ticket.checkIn = { time: new Date() };
@@ -501,8 +731,9 @@ export const saveSignature = asyncHandler(async (req, res) => {
     const ipAddress = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
 
     const Maintenance = (await import('../models/Maintenance.js')).default;
-    const ticket = await Maintenance.findById(id);
+    const ticket = req.ticket || (await Maintenance.findById(id));
     if (!ticket) throw new AppError('Ticket not found', 404);
+    await verifyMaintenanceTicketAccess(req, ticket);
 
     if (!ticket.signature) ticket.signature = {};
 
@@ -558,35 +789,79 @@ export const uploadVoiceNote = asyncHandler(async (req, res) => {
     const { durationSeconds = 0, transcript = '' } = req.body;
 
     const Maintenance = (await import('../models/Maintenance.js')).default;
-    const storageProvider = (await import('../platform/storage/storageProvider.js')).default;
+    const { uploadFileBuffer, deleteFileFromStorage } = await import('../services/fileService.js');
+    const path = (await import('path')).default;
 
-    const ticket = await Maintenance.findById(id);
+    const ticket = req.ticket || (await Maintenance.findById(id));
     if (!ticket) throw new AppError('Ticket not found', 404);
+    await verifyMaintenanceTicketAccess(req, ticket);
 
     const file = req.file || (req.files && req.files[0]);
     if (!file) throw new AppError('No audio file uploaded', 400);
 
     const timestamp = Date.now();
     const filename = `voicenote_${id}_${timestamp}.webm`;
-    const result = await storageProvider.upload(file.buffer, filename, file.mimetype || 'audio/webm', 'maintenance');
+    const uploaderId = req.user?.userId || req.user?._id || req.user?.id || null;
+    let newlyCreated = null;
+    let voiceNoteRecord;
 
-    const voiceNoteRecord = {
-        url: result.url,
-        filename: file.originalname || filename,
-        mimeType: file.mimetype || 'audio/webm',
-        fileSizeBytes: file.size,
-        durationSeconds: Number(durationSeconds),
-        transcript: transcript.trim(),
-        uploadedAt: new Date()
-    };
+    try {
+        const fileRecord = await uploadFileBuffer({
+            buffer: file.buffer,
+            filename,
+            mimeType: file.mimetype || 'audio/webm',
+            category: 'maintenance',
+            uploaderId,
+            relatedEntityId: ticket._id,
+            relatedModelName: 'Maintenance',
+        });
 
-    if (!ticket.voiceNotes) ticket.voiceNotes = [];
-    ticket.voiceNotes.push(voiceNoteRecord);
+        if (fileRecord && !fileRecord._isDeduplicated && fileRecord.key) {
+            newlyCreated = {
+                key: fileRecord.key,
+                filename: path.basename(fileRecord.key),
+                storageProvider: fileRecord.storageProvider,
+                storageBucket: fileRecord.storageBucket || null,
+                url: fileRecord.url,
+            };
+        }
 
-    if (!ticket.fieldChecklist) ticket.fieldChecklist = {};
-    if (transcript) ticket.fieldChecklist.notesAdded = { done: true, at: new Date() };
+        voiceNoteRecord = {
+            fileId: fileRecord._id,
+            url: fileRecord.url,
+            filename: file.originalname || filename,
+            mimeType: file.mimetype || 'audio/webm',
+            fileSizeBytes: file.size,
+            storageProvider: fileRecord.storageProvider,
+            storageBucket: fileRecord.storageBucket || null,
+            storageKey: fileRecord.key || null,
+            durationSeconds: Number(durationSeconds),
+            transcript: transcript.trim(),
+            uploadedAt: new Date()
+        };
 
-    await ticket.save();
+        if (!ticket.voiceNotes) ticket.voiceNotes = [];
+        ticket.voiceNotes.push(voiceNoteRecord);
+
+        if (!ticket.fieldChecklist) ticket.fieldChecklist = {};
+        if (transcript) ticket.fieldChecklist.notesAdded = { done: true, at: new Date() };
+
+        await ticket.save();
+    } catch (err) {
+        if (newlyCreated) {
+            try {
+                await deleteFileFromStorage(newlyCreated.key, newlyCreated.filename, {
+                    storageProvider: newlyCreated.storageProvider,
+                    storageBucket: newlyCreated.storageBucket,
+                    url: newlyCreated.url,
+                    forceMetadataCleanup: true, // Strictly pre-commit rollback
+                });
+            } catch (rollbackErr) {
+                logger.error(`[uploadVoiceNote Rollback] Failed to clean up ${newlyCreated.key} (provider=${newlyCreated.storageProvider}, bucket=${newlyCreated.storageBucket}): ${rollbackErr.message}`);
+            }
+        }
+        throw err;
+    }
 
     res.status(200).json({
         success: true,
@@ -602,8 +877,9 @@ export const assignTechnician = asyncHandler(async (req, res) => {
     const Maintenance = (await import('../models/Maintenance.js')).default;
     const User = (await import('../models/User.js')).default;
 
-    const ticket = await Maintenance.findById(id);
+    const ticket = req.ticket || (await Maintenance.findById(id));
     if (!ticket) throw new AppError('Ticket not found', 404);
+    await verifyMaintenanceTicketAccess(req, ticket);
 
     if (technicianId) {
         const tech = await User.findById(technicianId);
@@ -752,6 +1028,19 @@ export const verifyTicketByCode = asyncHandler(async (req, res) => {
  */
 export const submitCompletion = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    let request;
+    if (mongoose.Types.ObjectId.isValid(id)) {
+        request = await maintenanceRepository.findById(id);
+    } else {
+        request = await Maintenance.findOne({ $or: [{ ticketCode: id }, { ticketNumber: id }] });
+    }
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
+    if (req.user?.role === 'tenant') {
+        throw new AppError('Tenants are not authorized to submit technician completion', 403);
+    }
+
     const ticket = await maintenanceTicketService.submitTechnicianCompletion(id, req.body, req.user);
     res.status(200).json({
         success: true,
@@ -766,6 +1055,15 @@ export const submitCompletion = asyncHandler(async (req, res) => {
  */
 export const resolveTicket = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    let request;
+    if (mongoose.Types.ObjectId.isValid(id)) {
+        request = await maintenanceRepository.findById(id);
+    } else {
+        request = await Maintenance.findOne({ $or: [{ ticketCode: id }, { ticketNumber: id }, { qrToken: id }] });
+    }
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const ticket = await maintenanceTicketService.resolveMaintenanceTicket(id, req.body, req.user);
     res.status(200).json({
         success: true,
@@ -780,6 +1078,10 @@ export const resolveTicket = asyncHandler(async (req, res) => {
  */
 export const getTicketQr = asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const request = await maintenanceRepository.findById(id);
+    if (!request) throw new AppError('Maintenance request not found', 404);
+    await verifyMaintenanceTicketAccess(req, request);
+
     const verification = await maintenanceTicketService.verifyTicketByCode(id, req.user);
     res.status(200).json({
         success: true,
@@ -873,7 +1175,9 @@ export const createUnlockRazorpayOrder = asyncHandler(async (req, res) => {
     const lease = await Lease.findById(leaseId).populate('property');
     if (!lease) throw new AppError('Lease not found', 404);
 
-    if (!tenantIds.includes(lease.tenant.toString()) && req.user.role !== 'admin') {
+    const isSuperAdmin = req.user?.isSuperAdmin === true || req.user?.role === 'super_admin';
+    const isAdmin = isSuperAdmin || req.user?.role === 'admin';
+    if (!tenantIds.includes(lease.tenant.toString()) && !isAdmin) {
         throw new AppError('You are not authorized to unlock maintenance for this lease', 403);
     }
 
@@ -886,21 +1190,13 @@ export const createUnlockRazorpayOrder = asyncHandler(async (req, res) => {
     const feeAmount = config.maintenanceFee !== undefined ? config.maintenanceFee : 500;
     let amountInPaise = Math.round(feeAmount * 100);
 
-    const keyId = (process.env.RAZORPAY_KEY_ID || 'rzp_test_SUn7uPXz1VaEa1').trim();
-    const keySecret = (process.env.RAZORPAY_KEY_SECRET || 'J1XPHqYCTE8sSNhNtzarqYaQ').trim();
-
     let razorpayOrderId;
-    try {
-        const rzp = new Razorpay({
-            key_id: keyId,
-            key_secret: keySecret
-        });
+    let keyId;
 
-        const receipt = `rcpt_maint_${lease._id.toString().slice(-8)}_${Date.now().toString().slice(-4)}`;
-        const rzpOrder = await rzp.orders.create({
-            amount: amountInPaise,
-            currency: 'INR',
-            receipt,
+    if (isMockPaymentsEnabled()) {
+        const mockOrder = createMockMaintenanceOrder({
+            leaseId: lease._id,
+            amountInPaise,
             notes: {
                 purpose: 'maintenance_unlock',
                 leaseId: lease._id.toString(),
@@ -908,14 +1204,37 @@ export const createUnlockRazorpayOrder = asyncHandler(async (req, res) => {
                 tenantEmail: user?.email || req.user?.email || 'tenant@tms.com'
             }
         });
+        razorpayOrderId = mockOrder.id;
+        keyId = 'rzp_mock_key';
+        logger.info(`[MAINTENANCE UNLOCK] Created mock maintenance order ${razorpayOrderId} for lease ${lease._id}, fee: ₹${feeAmount}`);
+    } else {
+        const rzp = getRazorpayClient();
+        keyId = (process.env.RAZORPAY_KEY_ID || '').trim();
+        try {
+            const receipt = `rcpt_maint_${lease._id.toString().slice(-8)}_${Date.now().toString().slice(-4)}`;
+            const rzpOrder = await rzp.orders.create({
+                amount: amountInPaise,
+                currency: 'INR',
+                receipt,
+                notes: {
+                    purpose: 'maintenance_unlock',
+                    leaseId: lease._id.toString(),
+                    propertyId: (lease.property?._id || lease.property).toString(),
+                    tenantEmail: user?.email || req.user?.email || 'tenant@tms.com'
+                }
+            });
 
-        razorpayOrderId = rzpOrder.id;
-        logger.info(`[MAINTENANCE UNLOCK] Created Razorpay order ${razorpayOrderId} for lease ${lease._id}, fee: ₹${feeAmount}`);
-    } catch (rzpErr) {
-        const errMsg = rzpErr.description || rzpErr.error?.description || rzpErr.message || JSON.stringify(rzpErr);
-        logger.error(`Razorpay Maintenance Unlock Order Failed: ${errMsg}`);
-        throw new AppError(`Razorpay Order Creation Failed: ${errMsg}`, 400);
+            razorpayOrderId = rzpOrder.id;
+            logger.info(`[MAINTENANCE UNLOCK] Created Razorpay order ${razorpayOrderId} for lease ${lease._id}, fee: ₹${feeAmount}`);
+        } catch (rzpErr) {
+            const errMsg = rzpErr.description || rzpErr.error?.description || rzpErr.message || JSON.stringify(rzpErr);
+            logger.error(`Razorpay Maintenance Unlock Order Failed: ${errMsg}`);
+            throw new AppError(`Razorpay Order Creation Failed: ${errMsg}`, 400);
+        }
     }
+
+    lease.maintenanceUnlockOrderId = razorpayOrderId;
+    await lease.save();
 
     res.status(201).json({
         success: true,
@@ -949,8 +1268,15 @@ export const verifyUnlockRazorpayPayment = asyncHandler(async (req, res) => {
     const lease = await Lease.findById(leaseId).populate('property');
     if (!lease) throw new AppError('Lease not found', 404);
 
-    if (!tenantIds.includes(lease.tenant.toString()) && req.user.role !== 'admin') {
+    const isSuperAdmin = req.user?.isSuperAdmin === true || req.user?.role === 'super_admin';
+    const isAdmin = isSuperAdmin || req.user?.role === 'admin';
+    if (!tenantIds.includes(lease.tenant.toString()) && !isAdmin) {
         throw new AppError('You are not authorized to unlock maintenance for this lease', 403);
+    }
+
+    // Order binding guard: order must have been initiated for this lease
+    if (!lease.maintenanceUnlockOrderId || lease.maintenanceUnlockOrderId !== razorpayOrderId) {
+        throw new AppError('Razorpay order was not initiated for this maintenance unlock request', 400);
     }
 
     // Idempotency check: already unlocked with this payment ID
@@ -962,44 +1288,57 @@ export const verifyUnlockRazorpayPayment = asyncHandler(async (req, res) => {
         });
     }
 
-    // Verify HMAC SHA256 Signature
-    const resolvedKeyId = process.env.RAZORPAY_KEY_ID || 'rzp_test_SUn7uPXz1VaEa1';
-    const resolvedKeySecret = process.env.RAZORPAY_KEY_SECRET || 'J1XPHqYCTE8sSNhNtzarqYaQ';
-    const body = razorpayOrderId + '|' + razorpayPaymentId;
+    const config = await getPlatformFeeConfig();
+    const fee = config.maintenanceFee !== undefined ? config.maintenanceFee : 500;
+    const feeInPaise = Math.round(fee * 100);
 
-    const expectedSig = crypto
-        .createHmac('sha256', resolvedKeySecret)
-        .update(body)
-        .digest('hex');
+    const isMock = isMockPaymentsEnabled();
 
-    const isValid = expectedSig === razorpaySignature;
-    const testMode = !process.env.RAZORPAY_KEY_SECRET ||
-                     process.env.RAZORPAY_KEY_SECRET === 'test_secret' ||
-                     process.env.RAZORPAY_KEY_SECRET === 'rzp_test_placeholder_secret' ||
-                     process.env.RAZORPAY_KEY_ID === 'rzp_test_placeholder' ||
-                     (razorpayOrderId && razorpayOrderId.startsWith('order_test_')) ||
-                     razorpaySignature === 'mock_signature_data';
+    if (isMock) {
+        const isMockSigValid = verifyMockSignature(razorpayOrderId, razorpayPaymentId, razorpaySignature);
+        if (!isMockSigValid) {
+            throw new AppError('Mock payment verification failed. Invalid mock signature.', 400);
+        }
+        verifyMockPayment({
+            orderId: razorpayOrderId,
+            paymentId: razorpayPaymentId,
+            expectedAmountPaise: feeInPaise
+        });
+    } else {
+        const keySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
+        if (!keySecret) {
+            throw new AppError('Payment gateway credentials missing on server.', 503);
+        }
 
-    let isPaymentValid = isValid;
+        const body = razorpayOrderId + '|' + razorpayPaymentId;
+        const expectedSig = crypto
+            .createHmac('sha256', keySecret)
+            .update(body)
+            .digest('hex');
 
-    if (!isPaymentValid) {
-        try {
-            const rzp = new Razorpay({ key_id: resolvedKeyId, key_secret: resolvedKeySecret });
-            const paymentDetails = await rzp.payments.fetch(razorpayPaymentId);
-            if (paymentDetails && (paymentDetails.status === 'captured' || paymentDetails.status === 'authorized')) {
-                isPaymentValid = true;
+        const cleanSig = String(razorpaySignature || '').trim();
+        const genBuffer = Buffer.from(expectedSig.toLowerCase(), 'utf8');
+        const clientBuffer = Buffer.from(cleanSig.toLowerCase(), 'utf8');
+        let isPaymentValid = (genBuffer.length === clientBuffer.length && crypto.timingSafeEqual(genBuffer, clientBuffer));
+
+        if (!isPaymentValid) {
+            try {
+                const rzp = getRazorpayClient();
+                const paymentDetails = await rzp.payments.fetch(razorpayPaymentId);
+                // Captured only - authorized payments are not settled; order_id and amount must match
+                if (paymentDetails && String(paymentDetails.order_id) === String(razorpayOrderId) && paymentDetails.status === 'captured' && Number(paymentDetails.amount) === feeInPaise) {
+                    isPaymentValid = true;
+                }
+            } catch (apiErr) {
+                logger.warn(`Razorpay verify fallback warning: ${apiErr.message}`);
             }
-        } catch (apiErr) {
-            logger.warn(`Razorpay verify fallback warning: ${apiErr.message}`);
+        }
+
+        if (!isPaymentValid) {
+            throw new AppError('Payment verification failed. Invalid signature.', 400);
         }
     }
 
-    if (!isPaymentValid && !testMode) {
-        throw new AppError('Payment verification failed. Invalid signature.', 400);
-    }
-
-    const config = await getPlatformFeeConfig();
-    const fee = config.maintenanceFee !== undefined ? config.maintenanceFee : 500;
     const propId = lease.property?._id || lease.property;
     const managerId = lease.property?.manager || lease.property?.owner || userId;
     const tenantDocId = lease.tenant?._id || lease.tenant;
@@ -1023,6 +1362,7 @@ export const verifyUnlockRazorpayPayment = asyncHandler(async (req, res) => {
         razorpayPaymentId,
         razorpaySignature,
         paidAt: new Date(),
+        isMock,
         description: `Maintenance & Repairs Unlock Fee for ${lease.property?.name || 'Property'}`
     }).catch(err => {
         logger.warn(`Payment record creation warning: ${err.message}`);
@@ -1046,7 +1386,8 @@ export const verifyUnlockRazorpayPayment = asyncHandler(async (req, res) => {
             razorpayPaymentId,
             razorpaySignature,
             status: 'paid',
-            feePayer: 'tenant'
+            feePayer: 'tenant',
+            isMock
         }).catch(e => logger.warn(`PaymentTransaction ledger creation notice: ${e.message}`));
     }
 

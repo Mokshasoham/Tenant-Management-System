@@ -13,6 +13,16 @@ export class AuditReportService {
     const limit = parseInt(filters.limit || '50', 10);
     let queryFilter = {};
 
+    if (role === 'tenant' || role === 'technician') {
+      builder
+        .setSummary({ totalAudits: 0, limit })
+        .addKPI('total_audit_records', 'Total Report Audits', 0, '', 'neutral')
+        .addChart('bar', 'Audits by Export Format', [], { x: 'format', y: 'count' })
+        .setTable(['Report Type', 'Format', 'Duration (ms)', 'Status', 'Timestamp'], [])
+        .setMeta({ filters });
+      return builder.build();
+    }
+
     if (role === 'manager' && userId) {
       queryFilter.requestedBy = userId;
     }

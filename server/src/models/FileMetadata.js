@@ -24,6 +24,20 @@ const FileMetadataSchema = new mongoose.Schema(
       required: true,
       unique: true,
     },
+    storageProvider: {
+      type: String,
+      enum: ['mongodb', 'r2', 's3', 'local'],
+      default: undefined,
+      index: true,
+    },
+    storageBucket: {
+      type: String,
+      default: null,
+    },
+    storageRegion: {
+      type: String,
+      default: null,
+    },
     uploader: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
@@ -66,6 +80,24 @@ const FileMetadataSchema = new mongoose.Schema(
       type: String,
       enum: ['active', 'superseded', 'archived'],
       default: 'active',
+    },
+    publicationState: {
+      type: String,
+      enum: ['STAGED', 'COMMITTED', 'PURGE_CLAIMED', 'PURGED'],
+      default: 'STAGED',
+      index: true,
+    },
+    leaseVersion: {
+      type: Number,
+      default: 1,
+    },
+    committedAt: {
+      type: Date,
+    },
+    expiresAt: {
+      type: Date,
+      default: null,
+      index: true,
     },
   },
   {

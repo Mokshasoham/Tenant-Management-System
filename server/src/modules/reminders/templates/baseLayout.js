@@ -16,6 +16,29 @@
  * @param {object} [params.branding] - Custom branding options
  * @returns {string} - Complete HTML document string
  */
+const escapeAttr = (value) =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+const sanitizeCtaUrl = (rawUrl) => {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed === 'null' || trimmed === 'undefined') return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+};
+
 export function renderBaseLayout({
   title = 'Tenant Management System',
   bodyHtml = '',
@@ -28,11 +51,12 @@ export function renderBaseLayout({
   const supportEmail = branding.supportEmail || 'support@tms-platform.com';
   const currentYear = new Date().getFullYear();
 
-  const ctaButtonHtml = actionUrl
+  const safeActionUrl = sanitizeCtaUrl(actionUrl);
+  const ctaButtonHtml = safeActionUrl
     ? `
       <div style="margin: 28px 0; text-align: center;">
-        <a href="${actionUrl}" style="display: inline-block; background-color: ${brandColor}; color: #ffffff; font-weight: 600; font-size: 14px; padding: 12px 28px; text-decoration: none; border-radius: 8px; box-shadow: 0 4px 12px rgba(79, 70, 229, 0.25);">
-          ${actionText}
+        <a href="${escapeAttr(safeActionUrl)}" style="display: inline-block; background-color: ${brandColor}; color: #ffffff; font-weight: 600; font-size: 14px; padding: 12px 28px; text-decoration: none; border-radius: 8px; box-shadow: 0 4px 12px rgba(79, 70, 229, 0.25);">
+          ${escapeAttr(actionText)}
         </a>
       </div>
     `

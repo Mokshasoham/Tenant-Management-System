@@ -7,6 +7,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { paymentService, leaseService, bookingService, billService, platformService, autoPayService } from '../services/api';
 import useAuthStore from '../context/authStore';
+import { useLanguage } from '../context/LanguageContext';
 import {
     CreditCard, Smartphone, CheckCircle2, AlertTriangle,
     ChevronRight, Lock, RefreshCw, ArrowLeft, IndianRupee,
@@ -623,6 +624,7 @@ export default function PayNowPage() {
     const location = useLocation();
     const [searchParams] = useSearchParams();
     const user = useAuthStore(s => s.user);
+    const { t, formatCurrency, formatDate, formatNumber } = useLanguage();
 
     const leaseIdParam = searchParams.get('leaseId') || location.state?.leaseId;
     const billIdParam = searchParams.get('billId');
@@ -832,14 +834,16 @@ export default function PayNowPage() {
         <div className="max-w-lg mx-auto space-y-5 pb-10">
             <motion.div initial={{ opacity: 0, y: -16 }} animate={{ opacity: 1, y: 0 }}>
                 <button onClick={() => navigate(-1)} className="flex items-center gap-1.5 text-xs font-black uppercase tracking-widest text-muted-foreground/50 hover:text-foreground mb-6 transition-colors group cursor-pointer">
-                    <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" /> Back
+                    <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" /> {t('common.back', 'Back')}
                 </button>
                 <div className="flex items-center gap-2 mb-1">
                     <div className="w-1.5 h-6 rounded-full bg-emerald-500" />
-                    <p className="text-[10px] font-black uppercase tracking-[.25em] text-emerald-600 dark:text-emerald-400">Secure Payment</p>
+                    <p className="text-[10px] font-black uppercase tracking-[.25em] text-emerald-600 dark:text-emerald-400">
+                        {t('payment.securePayment', 'Secure Payment')}
+                    </p>
                 </div>
                 <h1 className="text-3xl font-black text-foreground tracking-tight">
-                    {isBooking ? 'Confirm Booking' : 'Pay Rent'} 💳
+                    {isBooking ? t('payment.confirmBooking', 'Confirm Booking') : t('payment.payRent', 'Pay Rent')} 💳
                 </h1>
             </motion.div>
 
@@ -858,22 +862,24 @@ export default function PayNowPage() {
                         <div className="space-y-2">
                             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 text-[10px] font-black uppercase tracking-[0.2em]">
                                 <Shield className="w-3.5 h-3.5 text-emerald-500" />
-                                <span>Rent Payments</span>
+                                <span>{t('payment.rentPayment', 'Rent Payments')}</span>
                             </div>
-                            <h2 className="font-black text-foreground text-2xl sm:text-3xl tracking-tight">No Active Lease</h2>
+                            <h2 className="font-black text-foreground text-2xl sm:text-3xl tracking-tight">
+                                {t('payment.noActiveLease', 'No Active Lease')}
+                            </h2>
                             <p className="text-xs sm:text-sm text-muted-foreground max-w-md mx-auto leading-relaxed">
-                                {nonPayableReason || "You currently don't have an active tenancy requiring rent payment."}
+                                {nonPayableReason || t('payment.noActiveLeaseDesc', "You currently don't have an active tenancy requiring rent payment.")}
                             </p>
                         </div>
                         <div className="flex flex-col sm:flex-row items-center justify-center gap-3 w-full sm:w-auto pt-2">
                             <button onClick={() => navigate('/browse')}
                                 className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl text-xs font-black uppercase tracking-wider text-white bg-gradient-to-r from-emerald-500 via-teal-600 to-emerald-600 shadow-xl shadow-emerald-500/25 hover:shadow-emerald-500/40 hover:-translate-y-0.5 active:scale-95 transition-all cursor-pointer">
-                                <span>EXPLORE PROPERTIES</span>
+                                <span>{t('nav.browse', 'EXPLORE PROPERTIES')}</span>
                                 <ArrowRight className="w-4 h-4" />
                             </button>
                             <button onClick={() => navigate('/my-lease')}
                                 className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl text-xs font-black uppercase tracking-wider text-foreground bg-muted border border-border hover:bg-muted/80 transition-all cursor-pointer">
-                                <span>VIEW PAST LEASES</span>
+                                <span>{t('lease.viewPastLeases', 'VIEW PAST LEASES')}</span>
                             </button>
                         </div>
                     </motion.div>
@@ -885,7 +891,7 @@ export default function PayNowPage() {
                             
                             <div className="flex items-center justify-between gap-2 mb-3">
                                 <p className="text-[10px] font-black text-emerald-100/40 uppercase tracking-[0.2em] flex items-center gap-1.5">
-                                    {isBooking ? 'Total Payable' : billDetails ? `Invoice / Bill #${billDetails.billNumber}` : (isOverdue ? '⚠️ Overdue Rent Payment' : 'Monthly Rent')}
+                                    {isBooking ? t('payment.totalPayable', 'Total Payable') : billDetails ? `${t('bills.newInvoice', 'Invoice / Bill')} #${billDetails.billNumber}` : (isOverdue ? t('payment.overdueRent', '⚠️ Overdue Rent Payment') : t('payment.monthlyRent', 'Monthly Rent'))}
                                 </p>
 
                                 {!isBooking && !billIdParam && leases.length > 0 && (
@@ -919,8 +925,8 @@ export default function PayNowPage() {
                             ) : leaseNotFound ? (
                                 <div className="py-6 text-center text-white space-y-2">
                                     <AlertTriangle className="w-8 h-8 mx-auto text-amber-300" />
-                                    <h4 className="text-lg font-bold">Lease Not Found</h4>
-                                    <p className="text-xs text-white/70">The specified lease ID could not be loaded.</p>
+                                    <h4 className="text-lg font-bold">{t('payment.leaseNotFound', 'Lease Not Found')}</h4>
+                                    <p className="text-xs text-white/70">{t('payment.leaseNotFoundDesc', 'The specified lease ID could not be loaded.')}</p>
                                 </div>
                             ) : (
                                 <>
@@ -932,24 +938,24 @@ export default function PayNowPage() {
                                     {/* Breakdown items */}
                                     <div className="bg-black/20 rounded-2xl p-3 mb-4 space-y-1.5 text-xs text-emerald-100/80">
                                         <div className="flex justify-between">
-                                            <span>{billDetails ? `${billDetails.type ? billDetails.type.toUpperCase() : 'Bill'} Amount Due` : 'Monthly Rent'}</span>
+                                            <span>{billDetails ? `${billDetails.type ? billDetails.type.toUpperCase() : 'Bill'} Amount Due` : t('payment.monthlyRent', 'Monthly Rent')}</span>
                                             <span className="font-bold text-white">₹{(useCustom ? parsedCustom : (billDetails ? Math.max(0, (billDetails.amountDue || 0) - (billDetails.amountPaid || 0)) : monthlyRent)).toLocaleString('en-IN')}</span>
                                         </div>
                                         {!useCustom && lateFee > 0 && (
                                             <div className="flex justify-between text-rose-300">
-                                                <span>Late Fee ({daysOverdue} day{daysOverdue !== 1 ? 's' : ''} overdue)</span>
+                                                <span>{t('payment.lateFee', 'Late Payment Surcharge')} ({daysOverdue} {daysOverdue !== 1 ? 'days' : 'day'} overdue)</span>
                                                 <span className="font-bold text-rose-200">+₹{lateFee.toLocaleString('en-IN')}</span>
                                             </div>
                                         )}
                                         <div className="flex justify-between">
-                                            <span>TMS Platform Fee ({platformFeePercentage}%)</span>
+                                            <span>{t('payment.platformFee', 'TMS Platform Fee')} ({platformFeePercentage}%)</span>
                                             <span className="font-bold text-emerald-300">
                                                 ₹{(useCustom ? customPlatformFee : platformFee).toLocaleString('en-IN')}
                                             </span>
                                         </div>
                                         {(taxAmount > 0) && (
                                             <div className="flex justify-between">
-                                                <span>Applicable Tax</span>
+                                                <span>{t('payment.gstTax', 'Applicable Tax')}</span>
                                                 <span className="font-bold text-white">₹{taxAmount.toLocaleString('en-IN')}</span>
                                             </div>
                                         )}

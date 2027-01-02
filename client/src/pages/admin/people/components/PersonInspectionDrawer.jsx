@@ -23,15 +23,15 @@ export default function PersonInspectionDrawer({ person, onClose, theme }) {
         exit={{ x: '100%' }}
         transition={{ type: 'spring', damping: 25, stiffness: 200 }}
         className={cn(
-          "w-full max-w-lg h-full border-l p-6 flex flex-col justify-between shadow-2xl overflow-y-auto space-y-6",
+          "w-full max-w-lg h-full border-l p-4 sm:p-6 flex flex-col justify-between shadow-2xl overflow-y-auto space-y-4 sm:space-y-6",
           theme === 'light' ? "bg-white border-slate-200 text-slate-900" : "bg-[#0c0d15] border-white/10 text-white"
         )}
       >
         {/* Drawer Header */}
-        <div className="space-y-3 pb-4 border-b border-border/50">
-          <div className="flex justify-between items-start">
+        <div className="space-y-2.5 sm:space-y-3 pb-3 sm:pb-4 border-b border-border/50">
+          <div className="flex justify-between items-start gap-2">
             <span className={cn(
-              "px-3 py-1 rounded-full text-xs font-mono font-black border uppercase",
+              "px-3 py-1 rounded-full text-xs font-mono font-black border uppercase truncate",
               person.role === 'tenant'
                 ? "bg-blue-500/10 text-blue-400 border-blue-500/20"
                 : person.role === 'manager'
@@ -40,13 +40,13 @@ export default function PersonInspectionDrawer({ person, onClose, theme }) {
             )}>
               {person.role || 'TENANT'} · {person.status || 'Active'}
             </span>
-            <button onClick={onClose} className="text-muted-foreground hover:text-foreground cursor-pointer">
+            <button onClick={onClose} className="text-muted-foreground hover:text-foreground cursor-pointer shrink-0">
               <X className="w-5 h-5" />
             </button>
           </div>
 
-          <h2 className="text-xl font-black tracking-tight">{person.name}</h2>
-          <p className="text-xs text-muted-foreground font-medium">{person.email} · {person.phone || '+91 98765 00000'}</p>
+          <h2 className="text-lg sm:text-xl font-black tracking-tight line-clamp-2 break-words">{person.name}</h2>
+          <p className="text-xs text-muted-foreground font-medium break-words">{person.email} · {person.phone || '+91 98765 00000'}</p>
         </div>
 
         {/* Metrics Grid */}

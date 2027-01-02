@@ -337,7 +337,7 @@ export const getManagerRenewals = async (userId) => {
   return await repository.findByPropertyIds(propIds, userId);
 };
 
-export { getTenantDashboardData } from './dashboardService.js';
+export { getTenantDashboardData, getTenantDashboard } from './dashboardService.js';
 
 /**
  * Submit a counter offer (negotiation versioning).
