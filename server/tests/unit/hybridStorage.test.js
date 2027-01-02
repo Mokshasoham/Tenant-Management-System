@@ -2701,9 +2701,9 @@ describe('TMS Hybrid Storage Architecture Suite (R2 + Legacy MongoDB + S3 Read)'
 
     it('cleanupExpiredExports cleans expired R2/Mongo/orphan reports without forceMetadataCleanup, preserves metadata on cloud failure, and spares active/extended files', async () => {
       Object.assign(process.env, r2StagingEnv);
-      const now = new Date('2026-12-31T15:00:00.000Z');
-      const past = new Date('2026-12-31T12:00:00.000Z');
-      const future = new Date('2027-01-01T12:00:00.000Z');
+      const now = new Date();
+      const past = new Date(now.getTime() - 3 * 60 * 60 * 1000);
+      const future = new Date(now.getTime() + 24 * 60 * 60 * 1000);
 
       const r2ExpiredFile = makeReportFileDoc({ key: 'reports/exp-r2.pdf', storageProvider: 'r2', storageBucket: 'tms-staging-r2-private', expiresAt: past });
       const r2FailFile = makeReportFileDoc({ key: 'reports/fail-r2.pdf', storageProvider: 'r2', storageBucket: 'tms-staging-r2-private', expiresAt: past });

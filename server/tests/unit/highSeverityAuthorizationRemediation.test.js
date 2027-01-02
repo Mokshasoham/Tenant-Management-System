@@ -384,7 +384,7 @@ describe('TMS Phase 4E.3 — High-Severity Remediation Suite', () => {
           _id: leaseAId,
           property: propertyAId,
           status: 'active',
-          endDate: new Date('2026-12-31'),
+          endDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
           tenant: { _id: tenantADocId, firstName: 'Alice', email: 'alice@example.com' },
         },
         toObject: function () {
